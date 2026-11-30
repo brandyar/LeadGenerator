@@ -1,0 +1,6 @@
+{
+  "name": "MapLead Cloud — پلتفرم مدیریت لید گوگل مپ و اتصال دایرکتوس",
+  "description": "اپلیکیشن کلود متصل به دایرکتوس برای دریافت، مدیریت و غنی‌سازی لیدهای استخراج‌شده از اکستنشن کروم گوگل مپ.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

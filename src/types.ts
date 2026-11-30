@@ -1,0 +1,160 @@
+export type LeadStatus =
+  | 'new'
+  | 'qualified'
+  | 'contacted'
+  | 'replied'
+  | 'won'
+  | 'archived';
+
+export type WebsiteScrapeStatus = 'pending' | 'complete' | 'no_website' | 'failed';
+
+export type CampaignStatus = 'active' | 'completed' | 'archived';
+
+export interface CloudUser {
+  id: string;
+  email: string;
+  first_name: string;
+  last_name: string;
+  plan?: string;
+}
+
+export interface ScrapeCampaign {
+  id: string;
+  owner_id: string;
+  name: string;
+  keywords: string[];
+  source: 'chrome_extension' | 'manual' | 'csv_import';
+  total_leads: number;
+  enriched_count: number;
+  status: CampaignStatus;
+  date_created: string;
+  date_updated?: string;
+}
+
+export interface LeadRecord {
+  id: string;
+  owner_id: string;
+  campaign_id: string | null;
+  // Core Google Maps fields from content.js
+  business_name: string;
+  category: string;
+  phone: string;
+  website: string;
+  website_host: string;
+  address: string;
+  city: string;
+  country: string;
+  google_maps_url: string;
+  maps_url_key: string;
+  rating: number | null;
+  reviews_count: number | null;
+  opening_hours: string;
+  description: string;
+  keyword: string;
+  // Website homepage enrichment fields from popup.js
+  website_page_title: string;
+  website_description: string;
+  emails: string[];
+  primary_email: string;
+  social_links: string[];
+  instagram_url: string;
+  linkedin_url: string;
+  facebook_url: string;
+  youtube_url: string;
+  tiktok_url: string;
+  twitter_url: string;
+  website_status: WebsiteScrapeStatus;
+  website_error: string;
+  website_checked_at: string | null;
+  // CRM & extensibility fields
+  lead_status: LeadStatus;
+  tags: string[];
+  notes: string;
+  raw_metadata?: Record<string, unknown> | null;
+  scraped_at: string;
+  date_created: string;
+  date_updated?: string;
+}
+
+export interface ExtensionTokenRecord {
+  id: string;
+  owner_id: string;
+  label: string;
+  token_prefix: string;
+  is_active: boolean;
+  last_used_at: string | null;
+  total_synced: number;
+  date_created: string;
+}
+
+export interface SyncLogRecord {
+  id: string;
+  owner_id: string;
+  campaign_id: string | null;
+  token_id: string | null;
+  received_count: number;
+  inserted_count: number;
+  updated_count: number;
+  extension_version: string;
+  date_created: string;
+}
+
+/**
+ * Accepts BOTH snake_case API field names AND the exact camelCase shape
+ * extracted by the Chrome extension.
+ */
+export interface ExtensionSyncLeadInput {
+  // Name
+  business_name?: string;
+  name?: string;
+  // Maps details
+  category?: string;
+  phone?: string;
+  website?: string;
+  address?: string;
+  city?: string;
+  country?: string;
+  google_maps_url?: string;
+  mapsUrl?: string;
+  rating?: number | string | null;
+  reviews_count?: number | string | null;
+  reviewsCount?: number | string | null;
+  opening_hours?: string;
+  openingHours?: string;
+  description?: string;
+  keyword?: string;
+  scraped_at?: string;
+  scrapedAt?: string;
+  // Website enrichment
+  website_page_title?: string;
+  websitePageTitle?: string;
+  website_description?: string;
+  websiteDescription?: string;
+  emails?: string[] | string;
+  publicEmails?: string;
+  primary_email?: string;
+  social_links?: string[] | string;
+  socialLinks?: string[];
+  socialProfiles?: string;
+  instagram_url?: string;
+  linkedin_url?: string;
+  facebook_url?: string;
+  youtube_url?: string;
+  tiktok_url?: string;
+  twitter_url?: string;
+  website_status?: WebsiteScrapeStatus;
+  website_error?: string;
+  website_checked_at?: string | null;
+  websiteCheckedAt?: string | null;
+  raw_metadata?: Record<string, unknown>;
+}
+
+export interface WebsiteEnrichmentEntry {
+  status?: 'complete' | 'failed';
+  error?: string;
+  fetchedAt?: string;
+  pageTitle?: string;
+  metaDescription?: string;
+  emails?: string[];
+  socialLinks?: string[];
+}

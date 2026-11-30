@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Google Maps Lead Extractor</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <div class="app-container">
+    <!-- Header -->
+    <header class="header">
+      <div class="brand">
+        <svg class="logo-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"></path>
+          <circle cx="12" cy="10" r="3"></circle>
+        </svg>
+        <div class="brand-copy">
+          <h1>Maps Lead Extractor</h1>
+          <p>Google Maps research workspace</p>
+        </div>
+      </div>
+      <div class="header-actions">
+        <button id="btnCloudSettings" class="btn btn-cloud-toggle" type="button" title="Configure MapLead Cloud connection">
+          <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"></path>
+          </svg>
+          <span id="cloudToggleLabel">Cloud</span>
+        </button>
+        <div id="statusBadge" class="badge badge-idle">IDLE</div>
+      </div>
+    </header>
+
+    <!-- Collapsible Cloud Sync Settings -->
+    <section id="cloudSettingsPanel" class="section cloud-panel" hidden>
+      <div class="section-heading">
+        <span class="section-label">Cloud Account</span>
+        <span class="section-meta">CLOUD SYNC</span>
+      </div>
+
+      <!-- State A: Already Connected -->
+      <div id="cloudConnectedView" class="cloud-subview" hidden>
+        <div class="cloud-account-card">
+          <div class="cloud-account-row">
+            <span class="cloud-dot" aria-hidden="true"></span>
+            <strong id="cloudConnectedEmail">Connected</strong>
+          </div>
+          <span id="cloudConnectedHost" class="cloud-account-host">—</span>
+        </div>
+        <div class="cloud-fields">
+          <label class="cloud-field">
+            <span>Campaign Name (optional)</span>
+            <input id="cloudCampaignName" class="cloud-input" type="text" placeholder="Defaults to first keyword" autocomplete="off" />
+          </label>
+        </div>
+        <div class="cloud-actions">
+          <button id="btnDisconnectCloud" class="btn btn-outline" type="button">Switch Account</button>
+          <button id="btnCloseCloudConnected" class="btn btn-outline" type="button">Done</button>
+        </div>
+      </div>
+
+      <!-- State B: Sign In Directly (No Manual Token Needed) -->
+      <div id="cloudSignInView" class="cloud-subview">
+        <p class="section-hint">Sign in with your MapLead Cloud account to connect automatically.</p>
+        <div class="cloud-fields">
+          <label class="cloud-field">
+            <span>Email</span>
+            <input id="cloudEmail" class="cloud-input" type="email" placeholder="you@company.com" autocomplete="email" />
+          </label>
+          <label class="cloud-field">
+            <span>Password</span>
+            <input id="cloudPassword" class="cloud-input" type="password" placeholder="••••••••" autocomplete="current-password" />
+          </label>
+        </div>
+        <div class="cloud-actions">
+          <button id="btnCloudSignIn" class="btn btn-primary" type="button">Sign In &amp; Connect</button>
+          <button id="btnCloseCloudConfig" class="btn btn-outline" type="button">Close</button>
+        </div>
+
+        <details id="cloudAdvancedDetails" class="cloud-advanced">
+          <summary>Server URL &amp; Manual Token</summary>
+          <div class="cloud-fields cloud-advanced-body">
+            <label class="cloud-field">
+              <span>Cloud App URL</span>
+              <input id="cloudApiUrl" class="cloud-input" type="url" placeholder="https://your-domain.com" autocomplete="off" />
+            </label>
+            <label class="cloud-field">
+              <span>Manual Sync Token (optional)</span>
+              <input id="cloudSyncToken" class="cloud-input" type="password" placeholder="mlk_..." autocomplete="off" />
+            </label>
+            <button id="btnSaveCloudConfig" class="btn btn-outline" type="button">Connect with Token</button>
+          </div>
+        </details>
+      </div>
+
+      <div id="cloudConfigStatus" class="cloud-status" role="status" aria-live="polite" hidden></div>
+    </section>
+
+    <!-- Keyword Input Area -->
+    <section class="section keyword-section">
+      <div class="section-heading">
+        <label for="keywordInput" class="section-label">Search keywords</label>
+        <span class="section-meta">BATCH SEARCH</span>
+      </div>
+      <p class="section-hint">Add one search per line. Searches run one at a time.</p>
+      <textarea id="keywordInput" placeholder="Dentists in Milan&#10;Hair salons in Rome&#10;Restaurants in Bologna" rows="3"></textarea>
+    </section>
+
+    <!-- Action Toolbar -->
+    <section class="toolbar">
+      <button id="btnStart" class="btn btn-primary">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+        Start
+      </button>
+      <button id="btnPause" class="btn btn-secondary" disabled style="display: none;">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>
+        Pause
+      </button>
+      <button id="btnResume" class="btn btn-secondary" style="display: none;">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+        Resume
+      </button>
+      <button id="btnStop" class="btn btn-danger" disabled style="display: none;">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><rect x="4" y="4" width="16" height="16"/></svg>
+        Stop
+      </button>
+    </section>
+
+    <!-- Execution Status Dashboard -->
+    <section class="dashboard">
+      <div class="dash-row">
+        <span class="dash-label">Active search</span>
+        <span id="displayActiveKeyword" class="dash-value highlight">—</span>
+      </div>
+      <div class="dash-grid">
+        <div class="dash-metric">
+          <span class="metric-title">Discovered</span>
+          <span id="metricDiscovered" class="metric-num">0</span>
+        </div>
+        <div class="dash-metric">
+          <span class="metric-title">Processed</span>
+          <span id="metricProcessed" class="metric-num">0</span>
+        </div>
+        <div class="dash-metric">
+          <span class="metric-title">Total Saved</span>
+          <span id="metricSaved" class="metric-num">0</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Live Preview Table -->
+    <section class="preview-section">
+      <div class="preview-header">
+        <span class="section-label">Live Preview</span>
+        <div class="preview-actions">
+          <span id="liveCounter" class="counter-tag">0 Leads</span>
+          <button id="btnEnrichWebsites" class="btn btn-enrich" disabled
+            title="Read public contact details from the business websites. Browser permission is requested for listed domains only."
+            aria-live="polite">
+            <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path d="M12 3v3m0 12v3M3 12h3m12 0h3"></path>
+              <circle cx="12" cy="12" r="7"></circle>
+            </svg>
+            Enrich
+          </button>
+        </div>
+      </div>
+      <div id="enrichmentProgress" class="enrichment-progress" role="status" aria-live="polite" hidden>
+        <div class="enrichment-progress-heading">
+          <strong id="enrichmentStage">Preparing websites</strong>
+          <span id="enrichmentCount">0/0</span>
+        </div>
+        <div
+          id="enrichmentProgressBar"
+          class="enrichment-progress-track"
+          role="progressbar"
+          aria-label="Website enrichment progress"
+          aria-valuemin="0"
+          aria-valuemax="100"
+          aria-valuenow="0"
+        >
+          <span id="enrichmentProgressFill"></span>
+        </div>
+        <div class="enrichment-progress-details">
+          <span id="enrichmentCurrentSite">Waiting to start</span>
+          <span id="enrichmentResult">No sites processed</span>
+        </div>
+      </div>
+      <div class="table-container">
+        <table id="leadsTable">
+          <thead>
+            <tr>
+              <th>Business</th>
+              <th>Phone</th>
+              <th>Website</th>
+              <th>Category</th>
+            </tr>
+          </thead>
+          <tbody id="leadsTableBody">
+            <tr class="empty-row">
+              <td colspan="4">
+                <div class="empty-state">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                    <path d="M20 10c0 5-8 12-8 12S4 15 4 10a8 8 0 1 1 16 0Z"></path>
+                    <circle cx="12" cy="10" r="2.5"></circle>
+                  </svg>
+                  <strong>Your leads will appear here</strong>
+                  <span>Add search terms above and start an extraction.</span>
+                </div>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Export & Cloud Sync Footer -->
+    <footer class="footer">
+      <button id="btnSyncCloud" class="btn btn-cloud-sync" disabled title="Push extracted leads and website enrichment directly to your MapLead Cloud account">
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <path d="M12 13v8"></path>
+          <path d="M4 14.899A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.242"></path>
+          <path d="m8 17 4-4 4 4"></path>
+        </svg>
+        <span id="btnSyncCloudLabel">Sync to Cloud</span>
+      </button>
+      <div id="cloudSyncStatus" class="cloud-sync-feedback" role="status" aria-live="polite" hidden></div>
+      <button id="btnExportCsv" class="btn btn-outline" disabled>
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+        CSV
+      </button>
+      <button id="btnExportXlsx" class="btn btn-outline" disabled>
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+        Excel
+      </button>
+      <button id="btnDeduplicate" class="btn btn-outline" disabled title="Remove duplicate records based on Phone, URL, or Name">
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
+        Deduplicate
+      </button>
+      <button id="btnClear" class="btn btn-link">Clear</button>
+    </footer>
+  </div>
+
+  <script src="lib/xlsx.full.min.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>
