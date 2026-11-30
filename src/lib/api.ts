@@ -30,6 +30,7 @@ async function apiRequest<T>(
 ): Promise<T> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
+    'X-Requested-With': 'MapLeadCloud',
   };
 
   const token = options.customToken ?? memoryAuthToken;
@@ -39,6 +40,7 @@ async function apiRequest<T>(
 
   const res = await fetch(path, {
     method: options.method || 'GET',
+    credentials: 'same-origin',
     headers,
     body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
   });
@@ -50,13 +52,36 @@ async function apiRequest<T>(
   return data as T;
 }
 
+export async function fetchCurrentSession(): Promise<{ user: CloudUser } | null> {
+  try {
+    const res = await fetch('/api/auth/me', {
+      method: 'GET',
+      credentials: 'same-origin',
+      headers: {
+        'X-Requested-With': 'MapLeadCloud',
+      },
+    });
+    if (!res.ok) return null;
+    const data = (await res.json().catch(() => null)) as { user?: CloudUser } | null;
+    if (data?.user && typeof data.user === 'object' && typeof data.user.id === 'string') {
+      return { user: data.user };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export async function downloadChromeExtension(): Promise<void> {
-  const headers: Record<string, string> = {};
+  const headers: Record<string, string> = {
+    'X-Requested-With': 'MapLeadCloud',
+  };
   if (memoryAuthToken) {
     headers.Authorization = `Bearer ${memoryAuthToken}`;
   }
   const res = await fetch('/api/extension/download', {
     method: 'GET',
+    credentials: 'same-origin',
     headers,
   });
   if (!res.ok) {
@@ -205,7 +230,7 @@ export const LEAD_STATUS_META: Record<
 };
 
 export function formatShortDate(iso: string | null | undefined): string {
-  if (!iso) return '—';
+  if (!iso || (typeof iso !== 'string' && typeof iso !== 'number')) return '—';
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return '—';
   return new Intl.DateTimeFormat('en-US', {

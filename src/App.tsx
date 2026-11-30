@@ -17,6 +17,7 @@ import {
   deleteLead,
   downloadChromeExtension,
   fetchCampaigns,
+  fetchCurrentSession,
   fetchExtensionTokens,
   fetchLeads,
   fetchSyncLogs,
@@ -31,6 +32,7 @@ import { LeadsView } from './components/LeadsView';
 import { LeadDrawer } from './components/LeadDrawer';
 import { CampaignsView } from './components/CampaignsView';
 import { ExtensionSyncView } from './components/ExtensionSyncView';
+import { ErrorBoundary } from './components/ErrorBoundary';
 
 const SECTION_TITLES: Record<NavSection, string> = {
   leads: 'Extracted Leads',
@@ -40,6 +42,7 @@ const SECTION_TITLES: Record<NavSection, string> = {
 
 export default function App() {
   const [user, setUser] = useState<CloudUser | null>(null);
+  const [checkingSession, setCheckingSession] = useState(true);
   const [activeSection, setActiveSection] = useState<NavSection>('leads');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -64,6 +67,9 @@ export default function App() {
 
   const userRef = useRef<CloudUser | null>(null);
   userRef.current = user;
+  const sessionBootstrappedRef = useRef(false);
+  const pendingExtStateRef = useRef<string | null>(pendingExtState);
+  pendingExtStateRef.current = pendingExtState;
 
   const notify = useCallback((message: string) => {
     setToast(message);
@@ -93,7 +99,9 @@ export default function App() {
           minute: '2-digit',
         }).format(new Date());
         const res = await createExtensionToken(`Chrome Extension (${dateStamp})`);
-        setTokens((prev) => [res.data, ...prev]);
+        if (res?.data && typeof res.data === 'object') {
+          setTokens((prev) => [res.data, ...prev]);
+        }
 
         const requestId = `pair_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
         const fullName = [targetUser.first_name, targetUser.last_name]
@@ -179,24 +187,97 @@ export default function App() {
     async (campaignFilter = selectedCampaignId) => {
       setLoadingData(true);
       try {
-        const [campRes, leadRes, tokenRes, logRes] = await Promise.all([
+        const [campRes, leadRes, tokenRes, logRes] = await Promise.allSettled([
           fetchCampaigns(),
           fetchLeads(campaignFilter),
           fetchExtensionTokens(),
           fetchSyncLogs(),
         ]);
-        setCampaigns(campRes.data);
-        setLeads(leadRes.data);
-        setTokens(tokenRes.data);
-        setSyncLogs(logRes.data);
-      } catch (err) {
-        notify(err instanceof Error ? err.message : 'Failed to load workspace data.');
+
+        const errors: string[] = [];
+
+        if (campRes.status === 'fulfilled') {
+          const rows = Array.isArray(campRes.value?.data)
+            ? campRes.value.data.filter((item): item is ScrapeCampaign =>
+                Boolean(item && typeof item === 'object')
+              )
+            : [];
+          setCampaigns(rows);
+        } else {
+          errors.push(
+            campRes.reason instanceof Error ? campRes.reason.message : 'Failed to load campaigns.'
+          );
+        }
+
+        if (leadRes.status === 'fulfilled') {
+          const rows = Array.isArray(leadRes.value?.data)
+            ? leadRes.value.data.filter((item): item is LeadRecord =>
+                Boolean(item && typeof item === 'object')
+              )
+            : [];
+          setLeads(rows);
+        } else {
+          errors.push(
+            leadRes.reason instanceof Error ? leadRes.reason.message : 'Failed to load leads.'
+          );
+        }
+
+        if (tokenRes.status === 'fulfilled') {
+          const rows = Array.isArray(tokenRes.value?.data)
+            ? tokenRes.value.data.filter((item): item is ExtensionTokenRecord =>
+                Boolean(item && typeof item === 'object')
+              )
+            : [];
+          setTokens(rows);
+        }
+
+        if (logRes.status === 'fulfilled') {
+          const rows = Array.isArray(logRes.value?.data)
+            ? logRes.value.data.filter((item): item is SyncLogRecord =>
+                Boolean(item && typeof item === 'object')
+              )
+            : [];
+          setSyncLogs(rows);
+        }
+
+        if (errors.length > 0) {
+          notify(errors[0]);
+        }
       } finally {
         setLoadingData(false);
       }
     },
     [selectedCampaignId, notify]
   );
+
+  // Restore existing HttpOnly cookie session on initial load / refresh
+  useEffect(() => {
+    if (sessionBootstrappedRef.current) return;
+    sessionBootstrappedRef.current = true;
+
+    let cancelled = false;
+    (async () => {
+      try {
+        const session = await fetchCurrentSession();
+        if (cancelled) return;
+        if (session?.user) {
+          setUser(session.user);
+          void loadWorkspaceData('all');
+          if (pendingExtStateRef.current) {
+            void pairExtensionWithState(pendingExtStateRef.current, session.user);
+          }
+        }
+      } finally {
+        if (!cancelled) {
+          setCheckingSession(false);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [loadWorkspaceData, pairExtensionWithState]);
 
   function handleAuthenticated(accessToken: string, authedUser: CloudUser) {
     setAuthToken(accessToken);
@@ -313,7 +394,9 @@ export default function App() {
 
   async function handleCreateToken(label: string) {
     const res = await createExtensionToken(label);
-    setTokens((prev) => [res.data, ...prev]);
+    if (res?.data && typeof res.data === 'object') {
+      setTokens((prev) => [res.data, ...prev]);
+    }
     notify('Extension sync token generated.');
     return { plain_token: res.plain_token };
   }
@@ -326,6 +409,17 @@ export default function App() {
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Failed to revoke token.');
     }
+  }
+
+  if (checkingSession) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center">
+        <div className="flex items-center gap-2.5 text-xs text-slate-500">
+          <RefreshCw className="w-4 h-4 animate-spin text-blue-600" />
+          <span>Restoring workspace...</span>
+        </div>
+      </div>
+    );
   }
 
   if (!user) {
@@ -391,48 +485,53 @@ export default function App() {
         </header>
 
         <main className="flex-1 max-w-[1440px] w-full mx-auto p-6 lg:p-8">
-          {activeSection === 'leads' && (
-            <LeadsView
-              leads={leads}
-              campaigns={campaigns}
-              selectedCampaignId={selectedCampaignId}
-              onSelectCampaign={handleSelectCampaignFilter}
-              loading={loadingData}
-              onSelectLead={setSelectedLead}
-              onUpdateStatus={handleUpdateLeadStatus}
-              onCreateLead={handleCreateLead}
-              onGoToExtension={() => setActiveSection('extension')}
-            />
-          )}
+          <ErrorBoundary
+            resetKey={activeSection}
+            onReset={() => setActiveSection('leads')}
+          >
+            {activeSection === 'leads' && (
+              <LeadsView
+                leads={leads}
+                campaigns={campaigns}
+                selectedCampaignId={selectedCampaignId}
+                onSelectCampaign={handleSelectCampaignFilter}
+                loading={loadingData}
+                onSelectLead={setSelectedLead}
+                onUpdateStatus={handleUpdateLeadStatus}
+                onCreateLead={handleCreateLead}
+                onGoToExtension={() => setActiveSection('extension')}
+              />
+            )}
 
-          {activeSection === 'campaigns' && (
-            <CampaignsView
-              campaigns={campaigns}
-              loading={loadingData}
-              onCreateCampaign={handleCreateCampaign}
-              onDeleteCampaign={handleDeleteCampaign}
-              onOpenCampaignLeads={(campId) => {
-                setActiveSection('leads');
-                handleSelectCampaignFilter(campId);
-              }}
-            />
-          )}
+            {activeSection === 'campaigns' && (
+              <CampaignsView
+                campaigns={campaigns}
+                loading={loadingData}
+                onCreateCampaign={handleCreateCampaign}
+                onDeleteCampaign={handleDeleteCampaign}
+                onOpenCampaignLeads={(campId) => {
+                  setActiveSection('leads');
+                  handleSelectCampaignFilter(campId);
+                }}
+              />
+            )}
 
-          {activeSection === 'extension' && (
-            <ExtensionSyncView
-              user={user}
-              tokens={tokens}
-              syncLogs={syncLogs}
-              downloadingExtension={downloadingExtension}
-              onDownloadExtension={handleDownloadExtension}
-              onCreateToken={handleCreateToken}
-              onRevokeToken={handleRevokeToken}
-              onAfterSyncTest={async () => {
-                await loadWorkspaceData(selectedCampaignId);
-                notify('Extension test batch synced successfully.');
-              }}
-            />
-          )}
+            {activeSection === 'extension' && (
+              <ExtensionSyncView
+                user={user}
+                tokens={tokens}
+                syncLogs={syncLogs}
+                downloadingExtension={downloadingExtension}
+                onDownloadExtension={handleDownloadExtension}
+                onCreateToken={handleCreateToken}
+                onRevokeToken={handleRevokeToken}
+                onAfterSyncTest={async () => {
+                  await loadWorkspaceData(selectedCampaignId);
+                  notify('Extension test batch synced successfully.');
+                }}
+              />
+            )}
+          </ErrorBoundary>
         </main>
       </div>
 

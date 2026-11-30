@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import type {
   CloudUser,
   ExtensionTokenRecord,
@@ -7,6 +8,78 @@ import type {
   SyncLogRecord,
 } from '../src/types.ts';
 import { isValidId, validateDirectusBaseUrl } from './validation.ts';
+
+function toSafeString(val: unknown, fallback = ''): string {
+  if (typeof val === 'string') return val;
+  if (typeof val === 'number' || typeof val === 'boolean') return String(val);
+  return fallback;
+}
+
+function toSafeNumber(val: unknown, fallback = 0): number {
+  if (typeof val === 'number' && Number.isFinite(val)) return val;
+  if (typeof val === 'string' && val.trim() !== '') {
+    const parsed = Number(val);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return fallback;
+}
+
+function toSafeIsoOrNull(val: unknown): string | null {
+  if (typeof val === 'string' && val.trim() !== '') return val;
+  return null;
+}
+
+function normalizeTokenRecord(
+  raw: unknown,
+  fallback?: Partial<ExtensionTokenRecord>
+): ExtensionTokenRecord {
+  const obj =
+    raw && typeof raw === 'object' && !Array.isArray(raw)
+      ? (raw as Record<string, unknown>)
+      : {};
+  const ownerVal = obj.owner_id;
+  const ownerId =
+    typeof ownerVal === 'string'
+      ? ownerVal
+      : ownerVal && typeof ownerVal === 'object' && 'id' in ownerVal
+        ? toSafeString((ownerVal as { id?: unknown }).id, fallback?.owner_id || '')
+        : fallback?.owner_id || '';
+
+  return {
+    id: toSafeString(obj.id, fallback?.id || crypto.randomUUID()),
+    owner_id: ownerId,
+    label: toSafeString(obj.label, fallback?.label || 'Chrome Extension'),
+    token_prefix: toSafeString(obj.token_prefix, fallback?.token_prefix || 'mlk_••••'),
+    is_active:
+      typeof obj.is_active === 'boolean'
+        ? obj.is_active
+        : fallback?.is_active ?? true,
+    last_used_at: toSafeIsoOrNull(obj.last_used_at) ?? fallback?.last_used_at ?? null,
+    total_synced: toSafeNumber(obj.total_synced, fallback?.total_synced ?? 0),
+    date_created:
+      toSafeIsoOrNull(obj.date_created) ??
+      fallback?.date_created ??
+      new Date().toISOString(),
+  };
+}
+
+function normalizeSyncLogRecord(raw: unknown): SyncLogRecord {
+  const obj =
+    raw && typeof raw === 'object' && !Array.isArray(raw)
+      ? (raw as Record<string, unknown>)
+      : {};
+  return {
+    id: toSafeString(obj.id, crypto.randomUUID()),
+    owner_id: toSafeString(obj.owner_id, ''),
+    campaign_id: toSafeIsoOrNull(obj.campaign_id),
+    token_id: toSafeIsoOrNull(obj.token_id),
+    received_count: toSafeNumber(obj.received_count, 0),
+    inserted_count: toSafeNumber(obj.inserted_count, 0),
+    updated_count: toSafeNumber(obj.updated_count, 0),
+    extension_version: toSafeString(obj.extension_version, '1.0.0'),
+    date_created: toSafeIsoOrNull(obj.date_created) ?? new Date().toISOString(),
+  };
+}
 
 function getConfig() {
   const baseUrl = validateDirectusBaseUrl(process.env.DIRECTUS_URL);
@@ -104,14 +177,64 @@ export async function checkDirectusHealth(): Promise<{
 export async function directusLogin(
   email: string,
   password: string
-): Promise<{ accessToken: string; user: CloudUser }> {
-  const auth = await directusRequest<{ access_token: string }>('/auth/login', {
+): Promise<{ accessToken: string; refreshToken?: string; user: CloudUser }> {
+  const auth = await directusRequest<{
+    access_token: string;
+    refresh_token?: string;
+  }>('/auth/login', {
     method: 'POST',
-    body: { email, password },
+    body: { email, password, mode: 'json' },
   });
 
   const user = await directusGetMe(auth.access_token);
-  return { accessToken: auth.access_token, user };
+  return {
+    accessToken: auth.access_token,
+    refreshToken:
+      typeof auth.refresh_token === 'string' && auth.refresh_token.trim()
+        ? auth.refresh_token
+        : undefined,
+    user,
+  };
+}
+
+export async function directusRefresh(
+  refreshToken: string
+): Promise<{ accessToken: string; refreshToken?: string }> {
+  const auth = await directusRequest<{
+    access_token: string;
+    refresh_token?: string;
+  }>('/auth/refresh', {
+    method: 'POST',
+    body: { refresh_token: refreshToken, mode: 'json' },
+  });
+
+  if (!auth?.access_token) {
+    const err = new Error('Session expired. Please sign in again.') as Error & {
+      status?: number;
+    };
+    err.status = 401;
+    throw err;
+  }
+
+  return {
+    accessToken: auth.access_token,
+    refreshToken:
+      typeof auth.refresh_token === 'string' && auth.refresh_token.trim()
+        ? auth.refresh_token
+        : undefined,
+  };
+}
+
+export async function directusLogout(refreshToken: string): Promise<void> {
+  if (!refreshToken) return;
+  try {
+    await directusRequest('/auth/logout', {
+      method: 'POST',
+      body: { refresh_token: refreshToken, mode: 'json' },
+    });
+  } catch {
+    // Best-effort revoke
+  }
 }
 
 export async function directusRegister(params: {
@@ -119,7 +242,7 @@ export async function directusRegister(params: {
   password: string;
   first_name: string;
   last_name: string;
-}): Promise<{ accessToken: string; user: CloudUser }> {
+}): Promise<{ accessToken: string; refreshToken?: string; user: CloudUser }> {
   const { adminToken, defaultRoleId } = getConfig();
 
   if (adminToken) {
@@ -162,11 +285,11 @@ export async function directusGetMe(accessToken: string): Promise<CloudUser> {
   });
 
   return {
-    id: me.id,
-    email: me.email,
-    first_name: me.first_name || '',
-    last_name: me.last_name || '',
-    plan: me.plan || 'free',
+    id: toSafeString(me?.id, ''),
+    email: toSafeString(me?.email, ''),
+    first_name: toSafeString(me?.first_name, ''),
+    last_name: toSafeString(me?.last_name, ''),
+    plan: toSafeString(me?.plan, 'free'),
   };
 }
 
@@ -184,14 +307,31 @@ export async function directusListCampaigns(
     sort: '-date_created',
     limit: '100',
   });
-  const rows = await directusRequest<ScrapeCampaign[]>(
-    `/items/scrape_campaigns?${query.toString()}`,
-    { ...getServiceAuth(userToken) }
-  );
-  return rows.map((row) => ({
-    ...row,
-    keywords: Array.isArray(row.keywords) ? row.keywords : [],
-  }));
+  let rows: ScrapeCampaign[] | undefined;
+  try {
+    rows = await directusRequest<ScrapeCampaign[]>(
+      `/items/scrape_campaigns?${query.toString()}`,
+      { ...getServiceAuth(userToken) }
+    );
+  } catch (err) {
+    const status = (err as { status?: number })?.status;
+    if (status === 400 || status === 403) {
+      query.delete('sort');
+      rows = await directusRequest<ScrapeCampaign[]>(
+        `/items/scrape_campaigns?${query.toString()}`,
+        { ...getServiceAuth(userToken) }
+      );
+    } else {
+      throw err;
+    }
+  }
+  if (!Array.isArray(rows)) return [];
+  return rows
+    .filter((row): row is ScrapeCampaign => Boolean(row && typeof row === 'object'))
+    .map((row) => ({
+      ...row,
+      keywords: Array.isArray(row.keywords) ? row.keywords : [],
+    }));
 }
 
 export async function directusCreateCampaign(
@@ -257,15 +397,31 @@ export async function directusListLeads(
   if (campaignId && isValidId(campaignId)) {
     query.set('filter[campaign_id][_eq]', campaignId);
   }
-  const items = await directusRequest<LeadRecord[]>(`/items/leads?${query.toString()}`, {
-    ...getServiceAuth(userToken),
-  });
-  return items.map((item) => ({
-    ...item,
-    emails: Array.isArray(item.emails) ? item.emails : [],
-    social_links: Array.isArray(item.social_links) ? item.social_links : [],
-    tags: Array.isArray(item.tags) ? item.tags : [],
-  }));
+  let items: LeadRecord[] | undefined;
+  try {
+    items = await directusRequest<LeadRecord[]>(`/items/leads?${query.toString()}`, {
+      ...getServiceAuth(userToken),
+    });
+  } catch (err) {
+    const status = (err as { status?: number })?.status;
+    if (status === 400 || status === 403) {
+      query.delete('sort');
+      items = await directusRequest<LeadRecord[]>(`/items/leads?${query.toString()}`, {
+        ...getServiceAuth(userToken),
+      });
+    } else {
+      throw err;
+    }
+  }
+  if (!Array.isArray(items)) return [];
+  return items
+    .filter((item): item is LeadRecord => Boolean(item && typeof item === 'object'))
+    .map((item) => ({
+      ...item,
+      emails: Array.isArray(item.emails) ? item.emails : [],
+      social_links: Array.isArray(item.social_links) ? item.social_links : [],
+      tags: Array.isArray(item.tags) ? item.tags : [],
+    }));
 }
 
 export async function directusCreateLead(
@@ -341,16 +497,44 @@ export async function directusListTokens(
   ownerId: string,
   userToken: string
 ): Promise<ExtensionTokenRecord[]> {
-  const query = new URLSearchParams({
-    'filter[owner_id][_eq]': ownerId,
-    fields: 'id,owner_id,label,token_prefix,is_active,last_used_at,total_synced,date_created',
-    sort: '-date_created',
-    limit: '50',
-  });
-  return directusRequest<ExtensionTokenRecord[]>(
-    `/items/extension_tokens?${query.toString()}`,
-    { ...getServiceAuth(userToken) }
-  );
+  const auth = getServiceAuth(userToken);
+  const attempts: URLSearchParams[] = [
+    new URLSearchParams({
+      'filter[owner_id][_eq]': ownerId,
+      fields: 'id,owner_id,label,token_prefix,is_active,last_used_at,total_synced,date_created',
+      sort: '-date_created',
+      limit: '50',
+    }),
+    new URLSearchParams({
+      'filter[owner_id][_eq]': ownerId,
+      fields: 'id,owner_id,label,token_prefix,is_active,last_used_at,total_synced',
+      limit: '50',
+    }),
+    new URLSearchParams({
+      'filter[owner_id][_eq]': ownerId,
+      limit: '50',
+    }),
+  ];
+
+  let lastErr: unknown;
+  for (const query of attempts) {
+    try {
+      const rows = await directusRequest<unknown[]>(
+        `/items/extension_tokens?${query.toString()}`,
+        { ...auth }
+      );
+      if (!Array.isArray(rows)) return [];
+      return rows.map((row) => normalizeTokenRecord(row, { owner_id: ownerId }));
+    } catch (err) {
+      lastErr = err;
+      const status = (err as { status?: number })?.status;
+      if (status !== 400 && status !== 403) {
+        throw err;
+      }
+    }
+  }
+
+  throw lastErr;
 }
 
 export async function directusCreateToken(
@@ -358,7 +542,7 @@ export async function directusCreateToken(
   userToken: string,
   input: { label: string; token_prefix: string; token_hash: string }
 ): Promise<ExtensionTokenRecord> {
-  return directusRequest<ExtensionTokenRecord>('/items/extension_tokens', {
+  const created = await directusRequest<unknown>('/items/extension_tokens', {
     method: 'POST',
     ...getServiceAuth(userToken),
     body: {
@@ -369,6 +553,17 @@ export async function directusCreateToken(
       is_active: true,
       total_synced: 0,
     },
+  });
+
+  return normalizeTokenRecord(created, {
+    id: crypto.randomUUID(),
+    owner_id: ownerId,
+    label: input.label,
+    token_prefix: input.token_prefix,
+    is_active: true,
+    last_used_at: null,
+    total_synced: 0,
+    date_created: new Date().toISOString(),
   });
 }
 
@@ -387,7 +582,7 @@ export async function directusRevokeToken(
     `/items/extension_tokens?${query.toString()}`,
     { ...getServiceAuth(userToken) }
   );
-  if (!rows.length) {
+  if (!Array.isArray(rows) || !rows.length) {
     const err = new Error('Token not found.') as Error & { status?: number };
     err.status = 404;
     throw err;
@@ -407,9 +602,24 @@ export async function directusListSyncLogs(
     sort: '-date_created',
     limit: '25',
   });
-  return directusRequest<SyncLogRecord[]>(`/items/sync_logs?${query.toString()}`, {
-    ...getServiceAuth(userToken),
-  });
+  let rows: unknown[] | undefined;
+  try {
+    rows = await directusRequest<unknown[]>(`/items/sync_logs?${query.toString()}`, {
+      ...getServiceAuth(userToken),
+    });
+  } catch (err) {
+    const status = (err as { status?: number })?.status;
+    if (status === 400 || status === 403) {
+      query.delete('sort');
+      rows = await directusRequest<unknown[]>(`/items/sync_logs?${query.toString()}`, {
+        ...getServiceAuth(userToken),
+      });
+    } else {
+      throw err;
+    }
+  }
+  if (!Array.isArray(rows)) return [];
+  return rows.map((row) => normalizeSyncLogRecord(row));
 }
 
 export async function directusIngestExtensionBatch(params: {
@@ -440,11 +650,11 @@ export async function directusIngestExtensionBatch(params: {
     limit: '1',
   });
   const matchedTokens = await directusRequest<
-    Array<ExtensionTokenRecord & { owner_id: string }>
+    Array<ExtensionTokenRecord & { owner_id: unknown }>
   >(`/items/extension_tokens?${tokenQuery.toString()}`, { useAdmin: true });
 
-  const tokenRecord = matchedTokens[0];
-  if (!tokenRecord) {
+  const rawTokenRecord = Array.isArray(matchedTokens) ? matchedTokens[0] : undefined;
+  if (!rawTokenRecord) {
     const err = new Error('Invalid or revoked extension sync token.') as Error & {
       status?: number;
     };
@@ -452,6 +662,7 @@ export async function directusIngestExtensionBatch(params: {
     throw err;
   }
 
+  const tokenRecord = normalizeTokenRecord(rawTokenRecord);
   const ownerId = tokenRecord.owner_id;
 
   // Find or create campaign by name for this owner

@@ -23,6 +23,8 @@ import {
   directusListSyncLogs,
   directusListTokens,
   directusLogin,
+  directusLogout,
+  directusRefresh,
   directusRegister,
   directusRevokeToken,
   directusUpdateLead,
@@ -125,24 +127,179 @@ function resolvePublicAppOrigin(req: Request): string | null {
   return `${proto}://${rawHost}`;
 }
 
+const ACCESS_COOKIE_NAME = 'mlc_token';
+const REFRESH_COOKIE_NAME = 'mlc_refresh';
+const ACCESS_COOKIE_MAX_AGE = 60 * 60 * 24 * 7; // 7 days
+const REFRESH_COOKIE_MAX_AGE = 60 * 60 * 24 * 30; // 30 days
+const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+
+function parseCookies(req: Request): Record<string, string> {
+  const header = req.headers.cookie;
+  const cookies: Record<string, string> = {};
+  if (!header) return cookies;
+  for (const part of header.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    const rawVal = part.slice(idx + 1).trim();
+    if (!key) continue;
+    try {
+      cookies[key] = decodeURIComponent(rawVal);
+    } catch {
+      cookies[key] = rawVal;
+    }
+  }
+  return cookies;
+}
+
+function isHttpsRequest(req: Request): boolean {
+  if (req.secure) return true;
+  const forwardedProto =
+    typeof req.headers['x-forwarded-proto'] === 'string'
+      ? req.headers['x-forwarded-proto'].split(',')[0].trim().toLowerCase()
+      : '';
+  if (forwardedProto === 'https') return true;
+  const host = (
+    (typeof req.headers['x-forwarded-host'] === 'string'
+      ? req.headers['x-forwarded-host'].split(',')[0].trim()
+      : '') ||
+    req.get('host') ||
+    ''
+  ).toLowerCase();
+  if (host.startsWith('localhost') || host.startsWith('127.0.0.1')) {
+    return false;
+  }
+  const envUrl = (process.env.APP_URL || '').trim().toLowerCase();
+  return envUrl.startsWith('https://');
+}
+
+function buildCookieString(
+  name: string,
+  value: string,
+  maxAgeSeconds: number,
+  https: boolean
+): string {
+  const encoded = encodeURIComponent(value);
+  if (https) {
+    return `${name}=${encoded}; Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=${maxAgeSeconds}`;
+  }
+  return `${name}=${encoded}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSeconds}`;
+}
+
+function setSessionCookies(
+  req: Request,
+  res: Response,
+  tokens: { accessToken: string; refreshToken?: string }
+) {
+  const https = isHttpsRequest(req);
+  res.append(
+    'Set-Cookie',
+    buildCookieString(ACCESS_COOKIE_NAME, tokens.accessToken, ACCESS_COOKIE_MAX_AGE, https)
+  );
+  if (tokens.refreshToken) {
+    res.append(
+      'Set-Cookie',
+      buildCookieString(
+        REFRESH_COOKIE_NAME,
+        tokens.refreshToken,
+        REFRESH_COOKIE_MAX_AGE,
+        https
+      )
+    );
+  }
+}
+
+function clearSessionCookies(req: Request, res: Response) {
+  const https = isHttpsRequest(req);
+  res.append('Set-Cookie', buildCookieString(ACCESS_COOKIE_NAME, '', 0, https));
+  res.append('Set-Cookie', buildCookieString(REFRESH_COOKIE_NAME, '', 0, https));
+}
+
+function verifyCookieMutationOrigin(req: Request): boolean {
+  if (req.headers['x-requested-with'] === 'MapLeadCloud') {
+    return true;
+  }
+  const origin = req.headers.origin;
+  if (!origin) return false;
+  try {
+    const originHost = new URL(origin).host.toLowerCase();
+    const forwardedHost =
+      typeof req.headers['x-forwarded-host'] === 'string'
+        ? req.headers['x-forwarded-host'].split(',')[0].trim().toLowerCase()
+        : '';
+    const directHost = (req.get('host') || '').toLowerCase();
+    return Boolean(
+      originHost && (originHost === forwardedHost || originHost === directHost)
+    );
+  } catch {
+    return false;
+  }
+}
+
 async function requireAuth(req: AuthedRequest, res: Response, next: NextFunction) {
-  const token = extractBearerToken(req);
-  if (!token) {
+  const bearerToken = extractBearerToken(req);
+  const cookies = parseCookies(req);
+  const cookieAccessToken = cookies[ACCESS_COOKIE_NAME] || null;
+  const cookieRefreshToken = cookies[REFRESH_COOKIE_NAME] || null;
+
+  const usedCookie = !bearerToken;
+  const token = bearerToken || cookieAccessToken;
+
+  if (usedCookie && MUTATING_METHODS.has(req.method.toUpperCase())) {
+    if (!verifyCookieMutationOrigin(req)) {
+      res.status(403).json({ error: 'Request origin verification failed.' });
+      return;
+    }
+  }
+
+  if (!token && !cookieRefreshToken) {
     res.status(401).json({ error: 'Please sign in to access this workspace.' });
     return;
   }
 
   try {
     if (isDirectusConfigured()) {
-      const user = await directusGetMe(token);
-      req.authUser = user;
-      req.authToken = token;
-      next();
+      if (token) {
+        try {
+          const user = await directusGetMe(token);
+          req.authUser = user;
+          req.authToken = token;
+          next();
+          return;
+        } catch {
+          // Access token may have expired; fall through to refresh token if present
+        }
+      }
+
+      if (cookieRefreshToken) {
+        const refreshed = await directusRefresh(cookieRefreshToken);
+        const user = await directusGetMe(refreshed.accessToken);
+        setSessionCookies(req, res, {
+          accessToken: refreshed.accessToken,
+          refreshToken: refreshed.refreshToken || cookieRefreshToken,
+        });
+        req.authUser = user;
+        req.authToken = refreshed.accessToken;
+        next();
+        return;
+      }
+
+      if (usedCookie) {
+        clearSessionCookies(req, res);
+      }
+      res.status(401).json({ error: 'Session expired. Please sign in again.' });
+      return;
+    }
+
+    if (!token) {
+      if (usedCookie) clearSessionCookies(req, res);
+      res.status(401).json({ error: 'Session expired. Please sign in again.' });
       return;
     }
 
     const user = sandboxGetMe(token);
     if (!user) {
+      if (usedCookie) clearSessionCookies(req, res);
       res.status(401).json({ error: 'Session expired. Please sign in again.' });
       return;
     }
@@ -150,6 +307,9 @@ async function requireAuth(req: AuthedRequest, res: Response, next: NextFunction
     req.authToken = token;
     next();
   } catch {
+    if (usedCookie) {
+      clearSessionCookies(req, res);
+    }
     res.status(401).json({ error: 'Authentication failed. Please sign in again.' });
   }
 }
@@ -281,7 +441,18 @@ async function createServer() {
         ? await directusRegister({ email, password, first_name, last_name })
         : sandboxRegister({ email, password, first_name, last_name });
 
-      res.status(201).json(result);
+      setSessionCookies(req, res, {
+        accessToken: result.accessToken,
+        refreshToken:
+          'refreshToken' in result && typeof result.refreshToken === 'string'
+            ? result.refreshToken
+            : undefined,
+      });
+
+      res.status(201).json({
+        accessToken: result.accessToken,
+        user: result.user,
+      });
     } catch (err) {
       sendError(res, err, 'Could not create account.');
     }
@@ -301,20 +472,48 @@ async function createServer() {
         ? await directusLogin(email, password)
         : sandboxLogin(email, password);
 
-      res.json(result);
+      setSessionCookies(req, res, {
+        accessToken: result.accessToken,
+        refreshToken:
+          'refreshToken' in result && typeof result.refreshToken === 'string'
+            ? result.refreshToken
+            : undefined,
+      });
+
+      res.json({
+        accessToken: result.accessToken,
+        user: result.user,
+      });
     } catch (err) {
       sendError(res, err, 'Invalid email or password.');
     }
   });
 
-  app.post('/api/auth/logout', requireAuth, (req: AuthedRequest, res) => {
-    if (!isDirectusConfigured() && req.authToken) {
-      sandboxLogout(req.authToken);
+  app.post('/api/auth/logout', async (req, res) => {
+    const bearerToken = extractBearerToken(req);
+    if (!bearerToken && !verifyCookieMutationOrigin(req)) {
+      res.status(403).json({ error: 'Request origin verification failed.' });
+      return;
     }
+
+    const cookies = parseCookies(req);
+    const accessToken = bearerToken || cookies[ACCESS_COOKIE_NAME];
+    const refreshToken = cookies[REFRESH_COOKIE_NAME];
+
+    if (isDirectusConfigured()) {
+      if (refreshToken) {
+        await directusLogout(refreshToken);
+      }
+    } else if (accessToken) {
+      sandboxLogout(accessToken);
+    }
+
+    clearSessionCookies(req, res);
     res.json({ ok: true });
   });
 
   app.get('/api/auth/me', requireAuth, (req: AuthedRequest, res) => {
+    res.setHeader('Cache-Control', 'no-store');
     res.json({ user: req.authUser });
   });
 

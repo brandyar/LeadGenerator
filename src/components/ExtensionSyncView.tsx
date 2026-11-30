@@ -31,6 +31,13 @@ interface ExtensionSyncViewProps {
   onAfterSyncTest: () => Promise<void>;
 }
 
+function safeDisplay(value: unknown, fallback = '—'): string {
+  if (typeof value === 'string') return value || fallback;
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+  if (typeof value === 'boolean') return String(value);
+  return fallback;
+}
+
 export function ExtensionSyncView({
   user,
   tokens,
@@ -41,6 +48,18 @@ export function ExtensionSyncView({
   onRevokeToken,
   onAfterSyncTest,
 }: ExtensionSyncViewProps) {
+  const safeTokens = Array.isArray(tokens)
+    ? tokens.filter(
+        (t): t is ExtensionTokenRecord => Boolean(t && typeof t === 'object')
+      )
+    : [];
+  const safeSyncLogs = Array.isArray(syncLogs)
+    ? syncLogs.filter(
+        (l): l is SyncLogRecord => Boolean(l && typeof l === 'object')
+      )
+    : [];
+  const userEmail = typeof user?.email === 'string' ? user.email : '';
+
   const [label, setLabel] = useState('');
   const [creating, setCreating] = useState(false);
   const [freshToken, setFreshToken] = useState<string | null>(null);
@@ -298,9 +317,11 @@ export function ExtensionSyncView({
     }
   }
 
-  const isConnectedToCurrentAccount =
+  const isConnectedToCurrentAccount = Boolean(
     extStatus?.connected &&
-    extStatus.userEmail?.toLowerCase() === user.email.toLowerCase();
+      userEmail &&
+      extStatus.userEmail?.toLowerCase() === userEmail.toLowerCase()
+  );
 
   return (
     <div className="space-y-6">
@@ -408,7 +429,7 @@ export function ExtensionSyncView({
           </p>
         </div>
 
-        {tokens.length > 0 ? (
+        {safeTokens.length > 0 ? (
           <div className="border border-slate-200 rounded-lg overflow-x-auto">
             <table className="w-full text-left border-collapse text-xs">
               <thead>
@@ -421,30 +442,34 @@ export function ExtensionSyncView({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {tokens.map((tok) => (
-                  <tr key={tok.id}>
+                {safeTokens.map((tok, idx) => (
+                  <tr key={safeDisplay(tok.id, `tok-${idx}`)}>
                     <td className="py-3 px-4 font-medium text-slate-900 flex items-center gap-2">
                       <KeyRound className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                      <span>{tok.label}</span>
+                      <span>{safeDisplay(tok.label, 'Chrome Extension')}</span>
                     </td>
                     <td className="py-3 px-4 font-mono text-slate-600">
-                      {tok.token_prefix}
+                      {safeDisplay(tok.token_prefix)}
                     </td>
                     <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-800">
-                      {tok.total_synced}
+                      {safeDisplay(tok.total_synced, '0')}
                     </td>
                     <td className="py-3 px-4 text-slate-500">
                       {formatShortDate(tok.last_used_at)}
                     </td>
                     <td className="py-3 px-4 text-right">
-                      <button
-                        type="button"
-                        onClick={() => onRevokeToken(tok.id)}
-                        className="text-red-600 hover:text-red-800 inline-flex items-center gap-1"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                        <span>Revoke</span>
-                      </button>
+                      {typeof tok.id === 'string' && tok.id ? (
+                        <button
+                          type="button"
+                          onClick={() => onRevokeToken(tok.id)}
+                          className="text-red-600 hover:text-red-800 inline-flex items-center gap-1"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Revoke</span>
+                        </button>
+                      ) : (
+                        <span className="text-slate-400">—</span>
+                      )}
                     </td>
                   </tr>
                 ))}
@@ -604,7 +629,7 @@ export function ExtensionSyncView({
       </div>
 
       {/* Section 4: Recent Sync Logs */}
-      {syncLogs.length > 0 && (
+      {safeSyncLogs.length > 0 && (
         <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
           <div className="px-5 py-3.5 border-b border-slate-200">
             <h3 className="text-xs font-bold text-slate-900">
@@ -623,22 +648,22 @@ export function ExtensionSyncView({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {syncLogs.map((log) => (
-                  <tr key={log.id}>
+                {safeSyncLogs.map((log, idx) => (
+                  <tr key={safeDisplay(log.id, `log-${idx}`)}>
                     <td className="py-2.5 px-5 text-slate-600">
                       {formatShortDate(log.date_created)}
                     </td>
                     <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-900">
-                      {log.received_count}
+                      {safeDisplay(log.received_count, '0')}
                     </td>
                     <td className="py-2.5 px-4 text-right font-mono tabular-nums text-emerald-700">
-                      {log.inserted_count}
+                      {safeDisplay(log.inserted_count, '0')}
                     </td>
                     <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-500">
-                      {log.updated_count}
+                      {safeDisplay(log.updated_count, '0')}
                     </td>
                     <td className="py-2.5 px-5 text-right font-mono text-slate-500">
-                      {log.extension_version}
+                      {safeDisplay(log.extension_version, '1.0.0')}
                     </td>
                   </tr>
                 ))}

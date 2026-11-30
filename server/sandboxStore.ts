@@ -317,7 +317,7 @@ export function sandboxRegister(params: {
   const accessToken = crypto.randomBytes(32).toString('base64url');
   sessions.set(accessToken, {
     userId: user.id,
-    expiresAt: Date.now() + 1000 * 60 * 60 * 24,
+    expiresAt: Date.now() + 1000 * 60 * 60 * 24 * 7,
   });
 
   return {
@@ -347,7 +347,7 @@ export function sandboxLogin(
   const accessToken = crypto.randomBytes(32).toString('base64url');
   sessions.set(accessToken, {
     userId: user.id,
-    expiresAt: Date.now() + 1000 * 60 * 60 * 24,
+    expiresAt: Date.now() + 1000 * 60 * 60 * 24 * 7,
   });
 
   return {
