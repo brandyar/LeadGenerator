@@ -14,52 +14,31 @@ async function readBundledCloudConfig() {
   }
 }
 
-async function bootstrapBundledCloudConfig() {
+async function bootstrapDefaultCloudUrl() {
   const bundled = await readBundledCloudConfig();
-  if (!bundled) return null;
+  const bundledUrl =
+    typeof bundled?.apiBaseUrl === "string"
+      ? bundled.apiBaseUrl.trim().replace(/\/+$/, "")
+      : "";
 
-  const { cloudConfig, bundledConfigId } = await chrome.storage.local.get([
-    "cloudConfig",
-    "bundledConfigId"
-  ]);
-
-  const nextDefaultUrl =
-    typeof bundled.apiBaseUrl === "string" ? bundled.apiBaseUrl.trim().replace(/\/+$/, "") : "";
-
-  // Always preserve the deployed domain as default server URL
-  if (nextDefaultUrl) {
-    await chrome.storage.local.set({ defaultCloudApiUrl: nextDefaultUrl });
+  if (bundledUrl) {
+    await chrome.storage.local.set({ defaultCloudApiUrl: bundledUrl });
+    return bundledUrl;
   }
 
-  // Apply bundled pre-paired token once per downloaded package (configId)
-  const expectedId = bundled.configId || "seeded";
-  const hasNewPackage = bundledConfigId !== expectedId;
-
-  if (hasNewPackage && nextDefaultUrl && typeof bundled.syncToken === "string" && bundled.syncToken.startsWith("mlk_")) {
-    const seeded = {
-      apiBaseUrl: nextDefaultUrl,
-      syncToken: bundled.syncToken.trim(),
-      userEmail: typeof bundled.userEmail === "string" ? bundled.userEmail.trim() : "",
-      userName: typeof bundled.userName === "string" ? bundled.userName.trim() : "",
-      campaignName: cloudConfig?.campaignName || ""
-    };
-    await chrome.storage.local.set({
-      cloudConfig: seeded,
-      bundledConfigId: bundled.configId || "seeded"
-    });
-    return seeded;
-  }
-
-  return cloudConfig || null;
+  const { defaultCloudApiUrl = "" } = await chrome.storage.local.get("defaultCloudApiUrl");
+  return defaultCloudApiUrl;
 }
 
 async function getExpectedCloudOrigin() {
-  const { cloudConfig, defaultCloudApiUrl } = await chrome.storage.local.get([
+  const { cloudConfig, defaultCloudApiUrl, pendingCloudAuth } = await chrome.storage.local.get([
     "cloudConfig",
-    "defaultCloudApiUrl"
+    "defaultCloudApiUrl",
+    "pendingCloudAuth"
   ]);
   const bundled = await readBundledCloudConfig();
   const candidate =
+    pendingCloudAuth?.apiBaseUrl ||
     defaultCloudApiUrl ||
     bundled?.apiBaseUrl ||
     cloudConfig?.apiBaseUrl ||
@@ -84,6 +63,93 @@ async function isTrustedBridgeSender(sender) {
   }
 }
 
+function generateRandomState() {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function handleStartCloudConnect(rawApiBaseUrl) {
+  let candidate = typeof rawApiBaseUrl === "string" ? rawApiBaseUrl.trim().replace(/\/+$/, "") : "";
+  if (!candidate) {
+    candidate = await bootstrapDefaultCloudUrl();
+  }
+  if (!candidate) {
+    return { ok: false, error: "Cloud website URL is not configured yet." };
+  }
+
+  let parsedOrigin;
+  try {
+    const parsed = new URL(candidate);
+    const isLocal = parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1";
+    if (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && isLocal)) {
+      return { ok: false, error: "Cloud website URL must use HTTPS." };
+    }
+    parsedOrigin = parsed.origin;
+  } catch {
+    return { ok: false, error: "Invalid Cloud website URL." };
+  }
+
+  const state = generateRandomState();
+  await chrome.storage.local.set({
+    defaultCloudApiUrl: parsedOrigin,
+    pendingCloudAuth: {
+      state,
+      apiBaseUrl: parsedOrigin,
+      createdAt: Date.now()
+    }
+  });
+
+  // Check if the user already has the MapLead Cloud website open in a tab
+  const existingTabs = await chrome.tabs.query({ url: `${parsedOrigin}/*` });
+  if (existingTabs.length > 0) {
+    const tab = existingTabs[0];
+    await chrome.tabs.update(tab.id, { active: true });
+    if (tab.windowId !== undefined) {
+      await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
+    }
+
+    // Ensure bridge.js is active on the tab (covers source-unpacked installs too)
+    try {
+      await chrome.scripting.executeScript({
+        target: { tabId: tab.id },
+        files: ["bridge.js"]
+      });
+    } catch {
+      // Ignore if already injected via manifest content_scripts
+    }
+
+    try {
+      await chrome.tabs.sendMessage(tab.id, { action: "TRIGGER_WEB_CONNECT", state });
+      return { ok: true, reusedTab: true };
+    } catch {
+      // Fall through to navigating the tab directly with query params
+      await chrome.tabs.update(tab.id, {
+        url: `${parsedOrigin}/?connect_extension=1&state=${encodeURIComponent(state)}`,
+        active: true
+      });
+      return { ok: true, reusedTab: true };
+    }
+  }
+
+  // Open a new tab to the website's sign-in & connect flow
+  const connectUrl = `${parsedOrigin}/?connect_extension=1&state=${encodeURIComponent(state)}`;
+  const createdTab = await chrome.tabs.create({ url: connectUrl, active: true });
+
+  // Inject bridge.js on load complete in case this install didn't have the domain in manifest.json
+  const onUpdated = (tabId, changeInfo) => {
+    if (tabId === createdTab.id && changeInfo.status === "complete") {
+      chrome.tabs.onUpdated.removeListener(onUpdated);
+      chrome.scripting
+        .executeScript({ target: { tabId: createdTab.id }, files: ["bridge.js"] })
+        .catch(() => {});
+    }
+  };
+  chrome.tabs.onUpdated.addListener(onUpdated);
+
+  return { ok: true, reusedTab: false };
+}
+
 chrome.runtime.onInstalled.addListener(async () => {
   await chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true });
 
@@ -106,11 +172,11 @@ chrome.runtime.onInstalled.addListener(async () => {
     });
   }
 
-  await bootstrapBundledCloudConfig();
+  await bootstrapDefaultCloudUrl();
 });
 
 chrome.runtime.onStartup.addListener(async () => {
-  await bootstrapBundledCloudConfig();
+  await bootstrapDefaultCloudUrl();
 });
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
@@ -130,16 +196,20 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     handleKeywordNext(message.runId).catch((error) => console.error("[Extractor] Advancing keyword failed:", error));
     sendResponse({ status: "ACK" });
   } else if (message.action === "CLOUD_BOOTSTRAP") {
-    bootstrapBundledCloudConfig()
-      .then((cloudConfig) => sendResponse({ ok: true, cloudConfig }))
+    bootstrapDefaultCloudUrl()
+      .then((defaultCloudApiUrl) => sendResponse({ ok: true, defaultCloudApiUrl }))
       .catch(() => sendResponse({ ok: false }));
+  } else if (message.action === "START_CLOUD_CONNECT") {
+    handleStartCloudConnect(message.apiBaseUrl)
+      .then((result) => sendResponse(result))
+      .catch(() => sendResponse({ ok: false, error: "Could not open website for sign-in." }));
   } else if (message.action === "CLOUD_GET_STATUS") {
     (async () => {
       if (!(await isTrustedBridgeSender(sender))) {
         sendResponse(null);
         return;
       }
-      await bootstrapBundledCloudConfig();
+      await bootstrapDefaultCloudUrl();
       const { cloudConfig } = await chrome.storage.local.get("cloudConfig");
       sendResponse({
         installed: true,
@@ -160,7 +230,22 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         sendResponse({ ok: false, error: "Invalid pairing payload." });
         return;
       }
-      const { cloudConfig: prev } = await chrome.storage.local.get("cloudConfig");
+
+      const { cloudConfig: prev, pendingCloudAuth } = await chrome.storage.local.get([
+        "cloudConfig",
+        "pendingCloudAuth"
+      ]);
+
+      // If pairing came from a web-redirect flow with state, validate nonce & 15-min TTL
+      if (message.state) {
+        const isExpired =
+          !pendingCloudAuth?.createdAt || Date.now() - pendingCloudAuth.createdAt > 15 * 60 * 1000;
+        if (!pendingCloudAuth || pendingCloudAuth.state !== message.state || isExpired) {
+          sendResponse({ ok: false, error: "Connection session expired. Please click Connect again." });
+          return;
+        }
+      }
+
       const nextConfig = {
         apiBaseUrl: expectedOrigin,
         syncToken,
@@ -172,6 +257,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         cloudConfig: nextConfig,
         defaultCloudApiUrl: expectedOrigin
       });
+      await chrome.storage.local.remove("pendingCloudAuth");
       sendResponse({ ok: true, userEmail: nextConfig.userEmail });
     })().catch(() => sendResponse({ ok: false, error: "Could not save cloud connection." }));
   }

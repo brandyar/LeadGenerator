@@ -37,9 +37,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   const cloudSignInView = document.getElementById("cloudSignInView");
   const cloudConnectedEmail = document.getElementById("cloudConnectedEmail");
   const cloudConnectedHost = document.getElementById("cloudConnectedHost");
-  const cloudEmailInput = document.getElementById("cloudEmail");
-  const cloudPasswordInput = document.getElementById("cloudPassword");
-  const btnCloudSignIn = document.getElementById("btnCloudSignIn");
+  const btnCloudWebConnect = document.getElementById("btnCloudWebConnect");
   const btnDisconnectCloud = document.getElementById("btnDisconnectCloud");
   const btnCloseCloudConnected = document.getElementById("btnCloseCloudConnected");
   const cloudAdvancedDetails = document.getElementById("cloudAdvancedDetails");
@@ -56,11 +54,11 @@ document.addEventListener("DOMContentLoaded", async () => {
   let latestStore = {};
   let isEnrichingWebsites = false;
   let isSyncingCloud = false;
-  let isSigningInCloud = false;
+  let isConnectingCloud = false;
   let enrichmentProgressTimer;
   let enrichmentMessageTimer;
 
-  // Ensure any bundled pre-paired cloud-config.json is loaded on first open
+  // Ensure default public Cloud App URL is loaded from cloud-config.json if present
   try {
     await new Promise((resolve) => {
       chrome.runtime.sendMessage({ action: "CLOUD_BOOTSTRAP" }, () => resolve());
@@ -102,8 +100,19 @@ document.addEventListener("DOMContentLoaded", async () => {
           "defaultCloudApiUrl"
         ],
         (updatedData) => {
+          const wasConnected = Boolean(
+            latestStore.cloudConfig?.apiBaseUrl && latestStore.cloudConfig?.syncToken
+          );
+          const isNowConnected = Boolean(
+            updatedData.cloudConfig?.apiBaseUrl && updatedData.cloudConfig?.syncToken
+          );
           latestStore = updatedData;
           updateUI(updatedData);
+          if (!wasConnected && isNowConnected) {
+            setCloudConfigFeedback(
+              `Connected as ${updatedData.cloudConfig.userEmail || "your account"}.`
+            );
+          }
         }
       );
     }
@@ -133,6 +142,22 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   btnEnrichWebsites.addEventListener("click", enrichWebsites);
   btnCloudSettings.addEventListener("click", () => {
+    const isConnected = Boolean(
+      latestStore.cloudConfig?.apiBaseUrl && latestStore.cloudConfig?.syncToken
+    );
+    const knownUrl =
+      latestStore.cloudConfig?.apiBaseUrl ||
+      latestStore.defaultCloudApiUrl ||
+      cloudApiUrlInput.value.trim();
+
+    if (!isConnected && knownUrl && cloudSettingsPanel.hidden) {
+      cloudSettingsPanel.hidden = false;
+      hydrateCloudConfigInputs(latestStore.cloudConfig, latestStore.defaultCloudApiUrl);
+      updateCloudPanelState(latestStore.cloudConfig, latestStore.defaultCloudApiUrl);
+      handleCloudWebConnect();
+      return;
+    }
+
     cloudSettingsPanel.hidden = !cloudSettingsPanel.hidden;
     if (!cloudSettingsPanel.hidden) {
       cloudConfigStatus.hidden = true;
@@ -146,13 +171,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   btnCloseCloudConnected.addEventListener("click", () => {
     cloudSettingsPanel.hidden = true;
   });
-  btnCloudSignIn.addEventListener("click", handleCloudSignIn);
-  cloudPasswordInput.addEventListener("keydown", (event) => {
-    if (event.key === "Enter") {
-      event.preventDefault();
-      handleCloudSignIn();
-    }
-  });
+  btnCloudWebConnect.addEventListener("click", handleCloudWebConnect);
   btnDisconnectCloud.addEventListener("click", handleDisconnectCloud);
   cloudCampaignNameInput.addEventListener("change", handleCampaignNameChange);
   btnSaveCloudConfig.addEventListener("click", handleSaveCloudConfig);
@@ -639,11 +658,11 @@ document.addEventListener("DOMContentLoaded", async () => {
     btnSyncCloud.disabled = isSyncingCloud || leads.length === 0;
     const hasCloudConfig = Boolean(store.cloudConfig?.apiBaseUrl && store.cloudConfig?.syncToken);
     btnCloudSettings.dataset.connected = String(hasCloudConfig);
-    cloudToggleLabel.textContent = hasCloudConfig ? "Cloud On" : "Sign In";
+    cloudToggleLabel.textContent = hasCloudConfig ? "Cloud On" : "Cloud";
     if (!isSyncingCloud) {
       btnSyncCloudLabel.textContent = hasCloudConfig
         ? `Sync ${leads.length || ""} to Cloud`.replace(/\s+/g, " ").trim()
-        : "Sign In & Sync to Cloud";
+        : "Connect & Sync to Cloud";
     }
     updateCloudPanelState(store.cloudConfig, store.defaultCloudApiUrl);
     const pendingWebsiteCount = new Set(
@@ -665,9 +684,6 @@ document.addEventListener("DOMContentLoaded", async () => {
     if (resolvedUrl) cloudApiUrlInput.value = resolvedUrl;
     if (config?.syncToken) cloudSyncTokenInput.value = config.syncToken;
     if (config?.campaignName !== undefined) cloudCampaignNameInput.value = config.campaignName || "";
-    if (config?.userEmail && !cloudEmailInput.value) {
-      cloudEmailInput.value = config.userEmail;
-    }
     // Expand Server URL details automatically only if no default URL is baked in
     cloudAdvancedDetails.open = !resolvedUrl;
   }
@@ -733,78 +749,53 @@ document.addEventListener("DOMContentLoaded", async () => {
     }
   }
 
-  async function handleCloudSignIn() {
-    if (isSigningInCloud) return;
+  async function handleCloudWebConnect() {
+    if (isConnectingCloud) return;
 
-    const email = cloudEmailInput.value.trim();
-    const password = cloudPasswordInput.value;
-    const rawUrl = cloudApiUrlInput.value.trim() || latestStore.defaultCloudApiUrl || "";
+    const rawUrl =
+      cloudApiUrlInput.value.trim() ||
+      latestStore.defaultCloudApiUrl ||
+      latestStore.cloudConfig?.apiBaseUrl ||
+      "";
     const parsed = normalizeCloudUrl(rawUrl);
 
     if (!parsed) {
+      cloudSettingsPanel.hidden = false;
       cloudAdvancedDetails.open = true;
-      setCloudConfigFeedback("Enter your Cloud App URL in Server URL below first.", true);
-      return;
-    }
-    if (!email || !password) {
-      setCloudConfigFeedback("Enter your MapLead Cloud email and password.", true);
+      setCloudConfigFeedback("Enter your Cloud Website URL below, then click Sign In on Website.", true);
       return;
     }
 
     const granted = await ensureCloudPermission(parsed.originPattern);
     if (!granted) {
-      setCloudConfigFeedback("Permission was not granted for your Cloud App domain.", true);
+      setCloudConfigFeedback("Permission was not granted for your Cloud Website domain.", true);
       return;
     }
 
-    isSigningInCloud = true;
-    btnCloudSignIn.disabled = true;
-    btnCloudSignIn.textContent = "Signing in…";
-    setCloudConfigFeedback("Connecting to your MapLead Cloud account…");
+    isConnectingCloud = true;
+    btnCloudWebConnect.disabled = true;
+    btnCloudWebConnect.textContent = "Opening website…";
+    setCloudConfigFeedback("Finish signing in on the website tab to connect automatically.");
 
     try {
-      const response = await fetch(`${parsed.baseUrl}/api/extension/auth`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          email,
-          password,
-          device_label: "Chrome Side Panel"
-        })
+      const response = await new Promise((resolve) => {
+        chrome.runtime.sendMessage(
+          { action: "START_CLOUD_CONNECT", apiBaseUrl: parsed.baseUrl },
+          (res) => resolve(res || { ok: false, error: "Could not reach extension background." })
+        );
       });
-      const payload = await response.json().catch(() => ({}));
-      if (!response.ok || !payload.syncToken) {
-        throw new Error(payload.error || `Sign-in failed (HTTP ${response.status})`);
+
+      if (!response.ok) {
+        setCloudConfigFeedback(response.error || "Could not open website for sign-in.", true);
+      } else if (response.reusedTab) {
+        setCloudConfigFeedback("Switched to your MapLead Cloud tab — connecting automatically…");
+      } else {
+        setCloudConfigFeedback("Website opened. Sign in there to connect automatically.");
       }
-
-      const fullName = [payload.user?.first_name, payload.user?.last_name]
-        .filter(Boolean)
-        .join(" ")
-        .trim();
-      const cloudConfig = {
-        apiBaseUrl: parsed.baseUrl,
-        syncToken: payload.syncToken,
-        userEmail: payload.user?.email || email,
-        userName: fullName,
-        campaignName: latestStore.cloudConfig?.campaignName || ""
-      };
-
-      await chrome.storage.local.set({
-        cloudConfig,
-        defaultCloudApiUrl: parsed.baseUrl
-      });
-      latestStore.cloudConfig = cloudConfig;
-      latestStore.defaultCloudApiUrl = parsed.baseUrl;
-      cloudPasswordInput.value = "";
-      updateUI(latestStore);
-      setCloudConfigFeedback(`Connected as ${cloudConfig.userEmail}.`);
-    } catch (error) {
-      console.error("[Extractor] Cloud sign-in failed:", error);
-      setCloudConfigFeedback(error.message || "Could not sign in to Cloud App.", true);
     } finally {
-      isSigningInCloud = false;
-      btnCloudSignIn.disabled = false;
-      btnCloudSignIn.textContent = "Sign In & Connect";
+      isConnectingCloud = false;
+      btnCloudWebConnect.disabled = false;
+      btnCloudWebConnect.textContent = "Sign In on Website";
     }
   }
 
@@ -823,9 +814,8 @@ document.addEventListener("DOMContentLoaded", async () => {
     });
     latestStore.cloudConfig = cleared;
     cloudSyncTokenInput.value = "";
-    cloudPasswordInput.value = "";
     updateUI(latestStore);
-    setCloudConfigFeedback("Disconnected. Sign in below to connect another account.");
+    setCloudConfigFeedback("Disconnected. Click Sign In on Website to connect another account.");
   }
 
   async function handleCampaignNameChange() {
@@ -844,7 +834,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     const campaignName = cloudCampaignNameInput.value.trim();
 
     if (!parsed) {
-      setCloudConfigFeedback("Enter a valid HTTPS Cloud App URL (or http://localhost for local dev).", true);
+      setCloudConfigFeedback("Enter a valid HTTPS Cloud Website URL (or http://localhost for local dev).", true);
       return;
     }
     if (!token.startsWith("mlk_")) {
@@ -854,7 +844,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 
     const granted = await ensureCloudPermission(parsed.originPattern);
     if (!granted) {
-      setCloudConfigFeedback("Host permission was not granted for your Cloud App URL.", true);
+      setCloudConfigFeedback("Host permission was not granted for your Cloud Website URL.", true);
       return;
     }
 
@@ -890,7 +880,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     if (!parsed || !cloudConfig.syncToken) {
       cloudSettingsPanel.hidden = false;
       updateCloudPanelState(cloudConfig, latestStore.defaultCloudApiUrl);
-      setCloudConfigFeedback("Sign in to your MapLead Cloud account first.", true);
+      await handleCloudWebConnect();
       return;
     }
 

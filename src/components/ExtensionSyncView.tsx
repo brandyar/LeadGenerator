@@ -304,19 +304,18 @@ export function ExtensionSyncView({
 
   return (
     <div className="space-y-6">
-      {/* Section 1: Automatic Pre-Connected Download & One-Click Pairing */}
+      {/* Section 1: Universal Chrome Extension Download & One-Click Pairing */}
       <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
           <div className="space-y-2 max-w-2xl">
             <h2 className="text-base font-bold text-slate-900">
-              Install &amp; Auto-Connect Chrome Extension
+              Install &amp; Connect Chrome Extension
             </h2>
             <p className="text-xs text-slate-500 leading-relaxed">
-              Your extension download is automatically pre-configured for{' '}
-              <span className="font-medium text-slate-700">{user.email}</span> and this domain.
-              Unzip the package and load it in{' '}
-              <span className="font-mono text-slate-700">chrome://extensions</span> (Developer mode
-              → Load unpacked) — it connects immediately with zero manual token entry.
+              The extension package is universal and contains no personal credentials — ready for
+              Chrome Web Store or local installation. Once installed, simply click{' '}
+              <span className="font-medium text-slate-700">Cloud</span> in the side panel to sign
+              in on this website and connect your account automatically.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-3 shrink-0">
@@ -374,23 +373,24 @@ export function ExtensionSyncView({
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-2 border-t border-slate-100 text-xs">
           <div className="space-y-1">
-            <div className="font-semibold text-slate-900">1. Download &amp; Unzip</div>
+            <div className="font-semibold text-slate-900">1. Install Extension</div>
             <p className="text-slate-500 leading-relaxed">
-              Click Download Extension to get a ready-to-use folder already linked to your account.
+              Install from the Chrome Web Store, or unzip the downloaded package and load it in{' '}
+              <span className="font-mono text-slate-700">chrome://extensions</span>.
             </p>
           </div>
           <div className="space-y-1">
-            <div className="font-semibold text-slate-900">2. Load in Chrome</div>
+            <div className="font-semibold text-slate-900">2. Click Cloud in Side Panel</div>
             <p className="text-slate-500 leading-relaxed">
-              Open <span className="font-mono text-slate-700">chrome://extensions</span>, enable
-              Developer mode, and select the unzipped folder.
+              Click <span className="font-medium text-slate-700">Cloud</span> in the extension —
+              it opens this website (or switches to your open tab) and connects right after sign-in.
             </p>
           </div>
           <div className="space-y-1">
-            <div className="font-semibold text-slate-900">3. Sync in One Click</div>
+            <div className="font-semibold text-slate-900">3. Sync Leads Anytime</div>
             <p className="text-slate-500 leading-relaxed">
-              Open the side panel on Google Maps and click Sync to Cloud. You can also sign in with
-              email and password directly inside the extension.
+              Extract businesses on Google Maps, run website enrichment, and push leads straight
+              into your account in one click.
             </p>
           </div>
         </div>

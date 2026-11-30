@@ -1,4 +1,4 @@
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Menu, RefreshCw } from 'lucide-react';
 import type {
   CloudUser,
@@ -53,13 +53,127 @@ export default function App() {
   const [loadingData, setLoadingData] = useState(false);
   const [downloadingExtension, setDownloadingExtension] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  const [pendingExtState, setPendingExtState] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('connect_extension') === '1') {
+      return params.get('state') || 'web_connect';
+    }
+    return null;
+  });
+
+  const userRef = useRef<CloudUser | null>(null);
+  userRef.current = user;
 
   const notify = useCallback((message: string) => {
     setToast(message);
     setTimeout(() => {
       setToast((prev) => (prev === message ? null : prev));
-    }, 3200);
+    }, 4200);
   }, []);
+
+  const clearConnectQueryParams = useCallback(() => {
+    if (typeof window === 'undefined') return;
+    const url = new URL(window.location.href);
+    if (url.searchParams.has('connect_extension') || url.searchParams.has('state')) {
+      url.searchParams.delete('connect_extension');
+      url.searchParams.delete('state');
+      window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+    }
+  }, []);
+
+  const pairExtensionWithState = useCallback(
+    async (stateNonce: string, targetUser: CloudUser) => {
+      if (typeof window === 'undefined') return;
+      try {
+        const dateStamp = new Intl.DateTimeFormat('en-US', {
+          month: 'short',
+          day: 'numeric',
+          hour: '2-digit',
+          minute: '2-digit',
+        }).format(new Date());
+        const res = await createExtensionToken(`Chrome Extension (${dateStamp})`);
+        setTokens((prev) => [res.data, ...prev]);
+
+        const requestId = `pair_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+        const fullName = [targetUser.first_name, targetUser.last_name]
+          .filter(Boolean)
+          .join(' ')
+          .trim();
+
+        const expectedOrigin = window.location.origin;
+        const pairResult = await new Promise<{ ok: boolean; error?: string }>((resolve) => {
+          const onMessage = (event: MessageEvent) => {
+            if (event.source !== window || event.origin !== expectedOrigin) return;
+            const d = event.data;
+            if (d?.type === 'MAPLEAD_EXT_PAIRED' && d?.requestId === requestId) {
+              window.removeEventListener('message', onMessage);
+              window.clearTimeout(timer);
+              resolve({ ok: Boolean(d.ok), error: d.error });
+            }
+          };
+          const timer = window.setTimeout(() => {
+            window.removeEventListener('message', onMessage);
+            resolve({
+              ok: false,
+              error: 'Extension did not respond. Make sure it is enabled in Chrome.',
+            });
+          }, 4500);
+
+          window.addEventListener('message', onMessage);
+          window.postMessage(
+            {
+              type: 'MAPLEAD_EXT_PAIR',
+              requestId,
+              state: stateNonce === 'web_connect' ? '' : stateNonce,
+              syncToken: res.plain_token,
+              userEmail: targetUser.email,
+              userName: fullName,
+            },
+            expectedOrigin
+          );
+        });
+
+        setPendingExtState(null);
+        clearConnectQueryParams();
+
+        if (pairResult.ok) {
+          setActiveSection('extension');
+          notify(`Chrome extension connected to ${targetUser.email}!`);
+        } else {
+          notify(pairResult.error || 'Could not auto-connect Chrome extension.');
+        }
+      } catch (err) {
+        setPendingExtState(null);
+        clearConnectQueryParams();
+        notify(err instanceof Error ? err.message : 'Failed to connect Chrome extension.');
+      }
+    },
+    [clearConnectQueryParams, notify]
+  );
+
+  // Listen for live connect requests from the Chrome extension when this tab is already open
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const expectedOrigin = window.location.origin;
+
+    function handleExtensionConnectRequest(event: MessageEvent) {
+      if (event.source !== window || event.origin !== expectedOrigin) return;
+      const data = event.data;
+      if (data?.type !== 'MAPLEAD_EXT_CONNECT_REQUEST' || typeof data.state !== 'string') {
+        return;
+      }
+
+      if (userRef.current) {
+        void pairExtensionWithState(data.state, userRef.current);
+      } else {
+        setPendingExtState(data.state);
+      }
+    }
+
+    window.addEventListener('message', handleExtensionConnectRequest);
+    return () => window.removeEventListener('message', handleExtensionConnectRequest);
+  }, [pairExtensionWithState]);
 
   const loadWorkspaceData = useCallback(
     async (campaignFilter = selectedCampaignId) => {
@@ -88,6 +202,9 @@ export default function App() {
     setAuthToken(accessToken);
     setUser(authedUser);
     loadWorkspaceData('all');
+    if (pendingExtState) {
+      void pairExtensionWithState(pendingExtState, authedUser);
+    }
   }
 
   async function handleLogout() {
@@ -105,11 +222,7 @@ export default function App() {
     setDownloadingExtension(true);
     try {
       await downloadChromeExtension();
-      const tokenRes = await fetchExtensionTokens().catch(() => null);
-      if (tokenRes) {
-        setTokens(tokenRes.data);
-      }
-      notify('Pre-connected Chrome extension ZIP downloaded.');
+      notify('Chrome extension ZIP downloaded.');
     } catch (err) {
       notify(
         err instanceof Error ? err.message : 'Failed to download Chrome extension.'
@@ -216,7 +329,12 @@ export default function App() {
   }
 
   if (!user) {
-    return <AuthView onAuthenticated={handleAuthenticated} />;
+    return (
+      <AuthView
+        connectingExtension={Boolean(pendingExtState)}
+        onAuthenticated={handleAuthenticated}
+      />
+    );
   }
 
   return (

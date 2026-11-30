@@ -1,5 +1,4 @@
 import 'dotenv/config';
-import crypto from 'crypto';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import fs from 'fs';
 import path from 'path';
@@ -126,28 +125,6 @@ function resolvePublicAppOrigin(req: Request): string | null {
   return `${proto}://${rawHost}`;
 }
 
-const extensionAuthRateBuckets = new Map<string, number[]>();
-
-function isExtensionAuthRateLimited(req: Request): boolean {
-  const forwardedFor =
-    typeof req.headers['x-forwarded-for'] === 'string'
-      ? req.headers['x-forwarded-for'].split(',')[0].trim()
-      : '';
-  const key = forwardedFor || req.socket.remoteAddress || 'unknown';
-  const now = Date.now();
-  const windowMs = 15 * 60 * 1000;
-  const recent = (extensionAuthRateBuckets.get(key) || []).filter(
-    (ts) => now - ts < windowMs
-  );
-  if (recent.length >= 20) {
-    extensionAuthRateBuckets.set(key, recent);
-    return true;
-  }
-  recent.push(now);
-  extensionAuthRateBuckets.set(key, recent);
-  return false;
-}
-
 async function requireAuth(req: AuthedRequest, res: Response, next: NextFunction) {
   const token = extractBearerToken(req);
   if (!token) {
@@ -222,40 +199,15 @@ async function createServer() {
     });
   });
 
-  // Download pre-configured Chrome extension (.zip) automatically linked to the signed-in user
-  app.get('/api/extension/download', requireAuth, async (req: AuthedRequest, res) => {
+  // Download universal, Chrome Web Store-ready Chrome extension (.zip)
+  // Contains ONLY the public app domain (zero user tokens or personal data).
+  app.get('/api/extension/download', requireAuth, (req: AuthedRequest, res) => {
     try {
       const extDir = path.resolve(__dirname, 'chrome-extension');
-      const owner = req.authUser!;
       const appOrigin = resolvePublicAppOrigin(req);
-
-      // Automatically mint a personal revocable sync token for this downloaded copy
-      const { rawToken, tokenPrefix, tokenHash } = generateExtensionToken();
-      const dateStamp = new Intl.DateTimeFormat('en-US', {
-        month: 'short',
-        day: 'numeric',
-        hour: '2-digit',
-        minute: '2-digit',
-      }).format(new Date());
-      const tokenLabel = `Chrome Extension (${dateStamp})`;
-
-      if (isDirectusConfigured()) {
-        await directusCreateToken(owner.id, req.authToken!, {
-          label: tokenLabel,
-          token_prefix: tokenPrefix,
-          token_hash: tokenHash,
-        });
-      } else {
-        sandboxCreateToken(owner.id, {
-          label: tokenLabel,
-          token_prefix: tokenPrefix,
-          token_hash: tokenHash,
-        });
-      }
-
       const overrides: Record<string, string> = {};
 
-      // Bake the deployed domain into manifest host_permissions & bridge content_script in memory
+      // Bake only the public app domain into manifest host_permissions & bridge content_script
       const manifestPath = path.join(extDir, 'manifest.json');
       if (fs.existsSync(manifestPath)) {
         const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
@@ -282,19 +234,14 @@ async function createServer() {
         overrides['manifest.json'] = JSON.stringify(manifest, null, 2);
       }
 
-      // Inject private, non-web-accessible cloud-config.json purely in memory
-      const fullName = [owner.first_name, owner.last_name].filter(Boolean).join(' ').trim();
-      overrides['cloud-config.json'] = JSON.stringify(
-        {
-          configId: crypto.randomBytes(12).toString('hex'),
-          apiBaseUrl: appOrigin || '',
-          syncToken: rawToken,
-          userEmail: owner.email,
-          userName: fullName,
-        },
-        null,
-        2
-      );
+      // Public app URL only — identical for all users (no tokens or account info)
+      if (appOrigin) {
+        overrides['cloud-config.json'] = JSON.stringify(
+          { apiBaseUrl: appOrigin },
+          null,
+          2
+        );
+      }
 
       const zipBuffer = buildExtensionZip(extDir, 'maplead-chrome-extension', overrides);
       res.setHeader('Content-Type', 'application/zip');
@@ -638,75 +585,6 @@ async function createServer() {
       res.json({ data });
     } catch (err) {
       sendError(res, err, 'Failed to load sync logs.');
-    }
-  });
-
-  // Chrome Extension Direct Sign-In (exchanges email/password for a revocable mlk_ sync token)
-  app.options('/api/extension/auth', (req, res) => {
-    const allowedOrigin = getAllowedExtensionOrigin(req.headers.origin);
-    if (allowedOrigin) {
-      res.setHeader('Access-Control-Allow-Origin', allowedOrigin);
-      res.setHeader('Vary', 'Origin');
-      res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
-    }
-    res.sendStatus(204);
-  });
-
-  app.post('/api/extension/auth', async (req, res) => {
-    const allowedOrigin = getAllowedExtensionOrigin(req.headers.origin);
-    if (allowedOrigin) {
-      res.setHeader('Access-Control-Allow-Origin', allowedOrigin);
-      res.setHeader('Vary', 'Origin');
-    }
-
-    if (isExtensionAuthRateLimited(req)) {
-      res.status(429).json({ error: 'Too many sign-in attempts. Please wait a few minutes.' });
-      return;
-    }
-
-    try {
-      const email = sanitizeString(req.body?.email, 254).toLowerCase();
-      const password = typeof req.body?.password === 'string' ? req.body.password : '';
-      const deviceLabel =
-        sanitizeString(req.body?.device_label, 80) || 'Chrome Extension Sign-In';
-
-      if (!email || !password) {
-        res.status(400).json({ error: 'Email and password are required.' });
-        return;
-      }
-
-      const authResult = isDirectusConfigured()
-        ? await directusLogin(email, password)
-        : sandboxLogin(email, password);
-
-      const { rawToken, tokenPrefix, tokenHash } = generateExtensionToken();
-      if (isDirectusConfigured()) {
-        await directusCreateToken(authResult.user.id, authResult.accessToken, {
-          label: deviceLabel,
-          token_prefix: tokenPrefix,
-          token_hash: tokenHash,
-        });
-      } else {
-        sandboxCreateToken(authResult.user.id, {
-          label: deviceLabel,
-          token_prefix: tokenPrefix,
-          token_hash: tokenHash,
-        });
-      }
-
-      res.status(200).json({
-        ok: true,
-        syncToken: rawToken,
-        user: {
-          id: authResult.user.id,
-          email: authResult.user.email,
-          first_name: authResult.user.first_name,
-          last_name: authResult.user.last_name,
-        },
-      });
-    } catch (err) {
-      sendError(res, err, 'Invalid email or password.');
     }
   });
 

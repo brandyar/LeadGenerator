@@ -4,11 +4,17 @@ import type { CloudUser } from '../types';
 import { loginAccount, registerAccount } from '../lib/api';
 
 interface AuthViewProps {
+  connectingExtension?: boolean;
   onAuthenticated: (accessToken: string, user: CloudUser) => void;
 }
 
-export function AuthView({ onAuthenticated }: AuthViewProps) {
-  const [mode, setMode] = useState<'register' | 'login'>('register');
+export function AuthView({
+  connectingExtension = false,
+  onAuthenticated,
+}: AuthViewProps) {
+  const [mode, setMode] = useState<'register' | 'login'>(
+    connectingExtension ? 'login' : 'register'
+  );
   const [firstName, setFirstName] = useState('');
   const [lastName, setLastName] = useState('');
   const [email, setEmail] = useState('');
@@ -113,8 +119,8 @@ export function AuthView({ onAuthenticated }: AuthViewProps) {
                   One-Click Chrome Extension Sync
                 </h2>
                 <p className="text-xs text-slate-400 mt-1 leading-relaxed">
-                  Download the extension right from your dashboard, connect with a personal sync
-                  token, and push leads to your workspace anytime.
+                  Install the extension from Chrome Web Store or your dashboard, sign in here, and
+                  sync extracted leads to your workspace in one click.
                 </p>
               </div>
             </div>
@@ -122,6 +128,16 @@ export function AuthView({ onAuthenticated }: AuthViewProps) {
         </section>
 
         <section className="lg:col-span-6 bg-white border border-slate-200 rounded-xl p-8 lg:p-10 flex flex-col justify-center">
+          {connectingExtension && (
+            <div className="mb-6 p-3.5 rounded-lg bg-blue-50 border border-blue-200 flex items-start gap-2.5 text-xs text-blue-900 leading-relaxed">
+              <Cloud className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
+              <span>
+                <strong>Connect Chrome Extension:</strong> Sign in or create an account below —
+                your browser extension will connect automatically right after.
+              </span>
+            </div>
+          )}
+
           <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg w-fit mb-7">
             <button
               type="button"
@@ -158,7 +174,7 @@ export function AuthView({ onAuthenticated }: AuthViewProps) {
           </h2>
           <p className="text-xs text-slate-500 mt-1.5 leading-relaxed">
             {mode === 'register'
-              ? 'Sign up to download the Chrome extension, generate your personal sync token, and manage your leads.'
+              ? 'Sign up to connect your Chrome extension and manage all extracted leads in one cloud workspace.'
               : 'Enter the email and password for your cloud account.'}
           </p>
 

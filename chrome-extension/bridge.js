@@ -1,13 +1,30 @@
 /**
  * MapLead Cloud - Domain-Scoped Web App Bridge
  *
- * Injected exclusively on the deployed MapLead Cloud origin (configured at download time).
- * Allows the web dashboard to detect the installed extension and perform one-click pairing
- * without exposing any stored sync tokens back to web pages.
+ * Runs on the deployed MapLead Cloud origin so the extension can open the website
+ * for sign-in and automatically receive a revocable sync token once the user signs in.
+ * Never exposes stored sync tokens back to web pages.
  */
 
 (() => {
+  if (window.__MAPLEAD_BRIDGE_INSTALLED__) return;
+  window.__MAPLEAD_BRIDGE_INSTALLED__ = true;
+
   const PAGE_ORIGIN = window.location.origin;
+
+  // Listen for background worker asking an already-open tab to initiate auto-connect
+  chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+    if (message?.action === "TRIGGER_WEB_CONNECT" && typeof message.state === "string") {
+      window.postMessage(
+        {
+          type: "MAPLEAD_EXT_CONNECT_REQUEST",
+          state: message.state
+        },
+        PAGE_ORIGIN
+      );
+      sendResponse({ ok: true });
+    }
+  });
 
   window.addEventListener("message", (event) => {
     if (event.source !== window || event.origin !== PAGE_ORIGIN) return;
@@ -36,6 +53,7 @@
       const userEmail = typeof data.userEmail === "string" ? data.userEmail.trim() : "";
       const userName = typeof data.userName === "string" ? data.userName.trim() : "";
       const requestId = typeof data.requestId === "string" ? data.requestId : "";
+      const state = typeof data.state === "string" ? data.state.trim() : "";
 
       if (!/^mlk_[A-Za-z0-9_-]{16,128}$/.test(syncToken)) {
         window.postMessage(
@@ -56,7 +74,8 @@
           apiBaseUrl: PAGE_ORIGIN,
           syncToken,
           userEmail,
-          userName
+          userName,
+          state
         },
         (response) => {
           const errMsg = chrome.runtime.lastError?.message || response?.error || null;

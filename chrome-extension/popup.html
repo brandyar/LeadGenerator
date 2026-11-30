@@ -58,21 +58,11 @@
         </div>
       </div>
 
-      <!-- State B: Sign In Directly (No Manual Token Needed) -->
+      <!-- State B: Connect via Website (Universal / Chrome Web Store Ready) -->
       <div id="cloudSignInView" class="cloud-subview">
-        <p class="section-hint">Sign in with your MapLead Cloud account to connect automatically.</p>
-        <div class="cloud-fields">
-          <label class="cloud-field">
-            <span>Email</span>
-            <input id="cloudEmail" class="cloud-input" type="email" placeholder="you@company.com" autocomplete="email" />
-          </label>
-          <label class="cloud-field">
-            <span>Password</span>
-            <input id="cloudPassword" class="cloud-input" type="password" placeholder="••••••••" autocomplete="current-password" />
-          </label>
-        </div>
+        <p class="section-hint">Sign in on the MapLead Cloud website to automatically connect this browser extension to your account.</p>
         <div class="cloud-actions">
-          <button id="btnCloudSignIn" class="btn btn-primary" type="button">Sign In &amp; Connect</button>
+          <button id="btnCloudWebConnect" class="btn btn-primary" type="button">Sign In on Website</button>
           <button id="btnCloseCloudConfig" class="btn btn-outline" type="button">Close</button>
         </div>
 
@@ -80,7 +70,7 @@
           <summary>Server URL &amp; Manual Token</summary>
           <div class="cloud-fields cloud-advanced-body">
             <label class="cloud-field">
-              <span>Cloud App URL</span>
+              <span>Cloud Website URL</span>
               <input id="cloudApiUrl" class="cloud-input" type="url" placeholder="https://your-domain.com" autocomplete="off" />
             </label>
             <label class="cloud-field">
