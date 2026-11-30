@@ -58,8 +58,25 @@ async function directusRequest<T>(
   };
 
   if (!res.ok) {
-    const errMsg =
+    let errMsg =
       payload?.errors?.[0]?.message || `Cloud request failed (HTTP ${res.status})`;
+
+    // Postgres 22001 errors omit the column name, so Directus sometimes blames the first
+    // alphabetical column (e.g. "address"). Identify the actual fields > 255 chars in the payload.
+    if (
+      /is too long/i.test(errMsg) &&
+      options.body &&
+      typeof options.body === 'object' &&
+      !Array.isArray(options.body)
+    ) {
+      const longFields = Object.entries(options.body as Record<string, unknown>)
+        .filter(([, v]) => typeof v === 'string' && v.length > 255)
+        .map(([k, v]) => `${k} (${(v as string).length} chars)`);
+      if (longFields.length > 0) {
+        errMsg = `${errMsg} — Actual fields over 255 chars: ${longFields.join(', ')}`;
+      }
+    }
+
     const err = new Error(errMsg) as Error & { status?: number };
     err.status = res.status;
     throw err;

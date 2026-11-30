@@ -62,7 +62,10 @@ export function extractWebsiteHost(websiteUrl: string): string {
 
 export function normalizeMapsUrlKey(mapsUrl: string): string {
   if (!mapsUrl) return '';
-  return mapsUrl.split('?')[0].slice(0, 500);
+  const clean = mapsUrl.split('?')[0].trim();
+  if (clean.length <= 240) return clean;
+  const digest = crypto.createHash('sha256').update(clean).digest('hex').slice(0, 48);
+  return `maps_${digest}`;
 }
 
 export function sanitizeEmails(
@@ -239,7 +242,7 @@ export function sanitizeLeadInput(
   );
   const website_error = sanitizeString(
     input.website_error ?? cachedEnrichment?.error,
-    300
+    240
   );
 
   const rawCheckedAt =
