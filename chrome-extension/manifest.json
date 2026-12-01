@@ -1,9 +1,10 @@
 {
   "manifest_version": 3,
-  "name": "Google Maps Lead Extractor Pro",
-  "version": "1.0.0",
-  "description": "Extract verified business leads and contacts directly from Google Maps in-page listings.",
+  "name": "MapLead — Web & Maps Lead Extractor",
+  "version": "1.1.0",
+  "description": "Extract business leads, emails, social profiles, and structured lists from Google Maps and web pages with MapLead Cloud sync.",
   "permissions": [
+    "activeTab",
     "storage",
     "tabs",
     "scripting",

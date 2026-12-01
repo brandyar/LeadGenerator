@@ -8,16 +8,21 @@
 </head>
 <body>
   <div class="app-container">
-    <!-- Top Workspace Header -->
+    <!-- Persistent Top Workspace Header -->
     <header class="header">
       <div class="brand">
+        <button id="btnBackHome" class="btn btn-back" type="button" title="Back to all tools" aria-label="Back to all tools" hidden>
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="m15 18-6-6 6-6"></path>
+          </svg>
+        </button>
         <span class="logo-mark" aria-hidden="true">
           <svg class="logo-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"></path>
             <circle cx="12" cy="10" r="3"></circle>
           </svg>
         </span>
-        <h1>MapLead</h1>
+        <h1 id="headerTitle">MapLead</h1>
       </div>
       <div class="header-actions">
         <button id="btnThemeToggle" class="btn btn-icon-toggle" type="button" title="Switch light or dark theme" aria-label="Toggle dark mode" aria-pressed="false">
@@ -46,7 +51,7 @@
       </div>
     </header>
 
-    <!-- Collapsible Cloud Sync Panel -->
+    <!-- Persistent Collapsible Cloud Sync Panel -->
     <section id="cloudSettingsPanel" class="section cloud-panel" hidden>
       <div class="section-heading">
         <span class="section-label">Cloud Account</span>
@@ -64,7 +69,7 @@
         <div class="cloud-fields">
           <label class="cloud-field">
             <span>Campaign name (optional)</span>
-            <input id="cloudCampaignName" class="cloud-input" type="text" placeholder="Defaults to first keyword" autocomplete="off" />
+            <input id="cloudCampaignName" class="cloud-input" type="text" placeholder="Defaults to active source" autocomplete="off" />
           </label>
         </div>
         <div class="cloud-actions">
@@ -100,161 +105,460 @@
       <div id="cloudConfigStatus" class="cloud-status" role="status" aria-live="polite" hidden></div>
     </section>
 
-    <!-- Keyword Input Area -->
-    <section class="section keyword-section">
-      <div class="section-heading">
-        <label for="keywordInput" class="section-label">Search keywords</label>
-        <span class="section-meta">One per line</span>
+    <!-- ===================================================================
+         VIEW 1: Multi-Tool Hub
+         =================================================================== -->
+    <main id="viewHome" class="tool-view tool-hub">
+      <div class="hub-intro">
+        <h2>Extraction Tools</h2>
+        <p>Choose an extractor below. Every tool exports to CSV, Excel, or syncs directly into your MapLead Cloud workspace.</p>
       </div>
-      <textarea id="keywordInput" placeholder="Dentists in Milan&#10;Hair salons in Rome&#10;Restaurants in Bologna" rows="3"></textarea>
-    </section>
 
-    <!-- Primary Extraction Controls -->
-    <section class="toolbar">
-      <button id="btnStart" class="btn btn-primary" type="button">
-        <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg>
-        Start Extraction
-      </button>
-      <button id="btnPause" class="btn btn-secondary" type="button" disabled style="display: none;">
-        <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>
-        Pause
-      </button>
-      <button id="btnResume" class="btn btn-secondary" type="button" style="display: none;">
-        <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg>
-        Resume
-      </button>
-      <button id="btnStop" class="btn btn-danger" type="button" disabled style="display: none;">
-        <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>
-        Stop
-      </button>
-    </section>
-
-    <!-- Execution Status Strip -->
-    <section class="dashboard">
-      <div class="dash-row">
-        <span class="dash-label">Active search</span>
-        <span id="displayActiveKeyword" class="dash-value highlight">—</span>
-      </div>
-      <div class="dash-grid">
-        <div class="dash-metric">
-          <span class="metric-title">Discovered</span>
-          <span id="metricDiscovered" class="metric-num">0</span>
-        </div>
-        <div class="dash-metric">
-          <span class="metric-title">Processed</span>
-          <span id="metricProcessed" class="metric-num">0</span>
-        </div>
-        <div class="dash-metric">
-          <span class="metric-title">Saved</span>
-          <span id="metricSaved" class="metric-num">0</span>
-        </div>
-      </div>
-    </section>
-
-    <!-- Live Preview Data Grid -->
-    <section class="preview-section">
-      <div class="preview-header">
-        <div class="preview-title-group">
-          <span class="section-label">Live preview</span>
-          <span class="meta-sep" aria-hidden="true">·</span>
-          <span id="liveCounter" class="counter-tag">0 Leads</span>
-        </div>
-        <div class="preview-actions">
-          <button id="btnEnrichWebsites" class="btn btn-enrich" type="button" disabled
-            title="Read public contact details from the business websites. Browser permission is requested for listed domains only."
-            aria-live="polite">
-            <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <circle cx="12" cy="12" r="9"></circle>
-              <path d="M3.6 9h16.8"></path>
-              <path d="M3.6 15h16.8"></path>
-              <path d="M11.5 3a17 17 0 0 0 0 18"></path>
-              <path d="M12.5 3a17 17 0 0 1 0 18"></path>
+      <div class="tool-list">
+        <button id="toolCardMaps" class="tool-card tool-card-blue" type="button">
+          <span class="tool-card-icon tool-icon-blue" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"></path>
+              <circle cx="12" cy="10" r="3"></circle>
             </svg>
-            Enrich
+          </span>
+          <span class="tool-card-body">
+            <span class="tool-card-top">
+              <strong class="tool-card-title">Google Maps Extractor</strong>
+              <span id="homeMapsCount" class="tool-card-count">0 saved</span>
+            </span>
+            <span class="tool-card-desc">Batch-extract local businesses, phone numbers, ratings &amp; websites from Google Maps.</span>
+          </span>
+          <svg class="tool-card-chevron" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="m9 18 6-6-6-6"></path>
+          </svg>
+        </button>
+
+        <button id="toolCardContacts" class="tool-card tool-card-emerald" type="button">
+          <span class="tool-card-icon tool-icon-emerald" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect width="20" height="16" x="2" y="4" rx="2"></rect>
+              <path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"></path>
+            </svg>
+          </span>
+          <span class="tool-card-body">
+            <span class="tool-card-top">
+              <strong class="tool-card-title">Email &amp; Social Extractor</strong>
+              <span id="homeContactsCount" class="tool-card-count">0 found</span>
+            </span>
+            <span class="tool-card-desc">Find emails, phones &amp; social links from the current page or bulk URLs with Contact/About scan.</span>
+          </span>
+          <svg class="tool-card-chevron" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="m9 18 6-6-6-6"></path>
+          </svg>
+        </button>
+
+        <button id="toolCardLists" class="tool-card tool-card-amber" type="button">
+          <span class="tool-card-icon tool-icon-amber" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <line x1="8" x2="21" y1="6" y2="6"></line>
+              <line x1="8" x2="21" y1="12" y2="12"></line>
+              <line x1="8" x2="21" y1="18" y2="18"></line>
+              <line x1="3" x2="3.01" y1="6" y2="6"></line>
+              <line x1="3" x2="3.01" y1="12" y2="12"></line>
+              <line x1="3" x2="3.01" y1="18" y2="18"></line>
+            </svg>
+          </span>
+          <span class="tool-card-body">
+            <span class="tool-card-top">
+              <strong class="tool-card-title">List &amp; Table Extractor</strong>
+              <span id="homeListsCount" class="tool-card-count">0 rows</span>
+            </span>
+            <span class="tool-card-desc">Auto-detect directories, tables &amp; repeated cards on any webpage with Next-Page capture.</span>
+          </span>
+          <svg class="tool-card-chevron" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="m9 18 6-6-6-6"></path>
+          </svg>
+        </button>
+      </div>
+    </main>
+
+    <!-- ===================================================================
+         VIEW 2: Google Maps Extractor (All original IDs preserved 100%)
+         =================================================================== -->
+    <div id="viewMaps" class="tool-view" hidden>
+      <!-- Keyword Input Area -->
+      <section class="section keyword-section">
+        <div class="section-heading">
+          <label for="keywordInput" class="section-label">Search keywords</label>
+          <span class="section-meta">One per line</span>
+        </div>
+        <textarea id="keywordInput" placeholder="Dentists in Milan&#10;Hair salons in Rome&#10;Restaurants in Bologna" rows="3"></textarea>
+      </section>
+
+      <!-- Primary Extraction Controls -->
+      <section class="toolbar">
+        <button id="btnStart" class="btn btn-primary" type="button">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+          Start Extraction
+        </button>
+        <button id="btnPause" class="btn btn-secondary" type="button" disabled style="display: none;">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>
+          Pause
+        </button>
+        <button id="btnResume" class="btn btn-secondary" type="button" style="display: none;">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+          Resume
+        </button>
+        <button id="btnStop" class="btn btn-danger" type="button" disabled style="display: none;">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>
+          Stop
+        </button>
+      </section>
+
+      <!-- Execution Status Strip -->
+      <section class="dashboard">
+        <div class="dash-row">
+          <span class="dash-label">Active search</span>
+          <span id="displayActiveKeyword" class="dash-value highlight">—</span>
+        </div>
+        <div class="dash-grid">
+          <div class="dash-metric">
+            <span class="metric-title">Discovered</span>
+            <span id="metricDiscovered" class="metric-num">0</span>
+          </div>
+          <div class="dash-metric">
+            <span class="metric-title">Processed</span>
+            <span id="metricProcessed" class="metric-num">0</span>
+          </div>
+          <div class="dash-metric">
+            <span class="metric-title">Saved</span>
+            <span id="metricSaved" class="metric-num">0</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- Live Preview Data Grid -->
+      <section class="preview-section">
+        <div class="preview-header">
+          <div class="preview-title-group">
+            <span class="section-label">Live preview</span>
+            <span class="meta-sep" aria-hidden="true">·</span>
+            <span id="liveCounter" class="counter-tag">0 Leads</span>
+          </div>
+          <div class="preview-actions">
+            <button id="btnEnrichWebsites" class="btn btn-enrich" type="button" disabled
+              title="Read public contact details from the business websites. Browser permission is requested for listed domains only."
+              aria-live="polite">
+              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="9"></circle>
+                <path d="M3.6 9h16.8"></path>
+                <path d="M3.6 15h16.8"></path>
+                <path d="M11.5 3a17 17 0 0 0 0 18"></path>
+                <path d="M12.5 3a17 17 0 0 1 0 18"></path>
+              </svg>
+              Enrich
+            </button>
+          </div>
+        </div>
+
+        <div id="enrichmentProgress" class="enrichment-progress" role="status" aria-live="polite" hidden>
+          <div class="enrichment-progress-heading">
+            <strong id="enrichmentStage">Preparing websites</strong>
+            <span id="enrichmentCount">0/0</span>
+          </div>
+          <div
+            id="enrichmentProgressBar"
+            class="enrichment-progress-track"
+            role="progressbar"
+            aria-label="Website enrichment progress"
+            aria-valuemin="0"
+            aria-valuemax="100"
+            aria-valuenow="0"
+          >
+            <span id="enrichmentProgressFill"></span>
+          </div>
+          <div class="enrichment-progress-details">
+            <span id="enrichmentCurrentSite">Waiting to start</span>
+            <span id="enrichmentResult">No sites processed</span>
+          </div>
+        </div>
+
+        <div class="table-container">
+          <table id="leadsTable">
+            <thead>
+              <tr>
+                <th>Business</th>
+                <th>Phone</th>
+                <th>Website</th>
+                <th>Category</th>
+              </tr>
+            </thead>
+            <tbody id="leadsTableBody">
+              <tr class="empty-row">
+                <td colspan="4">
+                  <div class="empty-state">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M20 10c0 5-8 12-8 12S4 15 4 10a8 8 0 1 1 16 0Z"></path>
+                      <circle cx="12" cy="10" r="2.5"></circle>
+                    </svg>
+                    <strong>No leads extracted yet</strong>
+                    <span>Enter one or more Google Maps queries above and click Start Extraction.</span>
+                  </div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Export & Cloud Sync Footer -->
+      <footer class="footer">
+        <button id="btnSyncCloud" class="btn btn-cloud-sync" type="button" disabled title="Push extracted leads and website enrichment directly to your MapLead Cloud account">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 13v8"></path>
+            <path d="M4 14.899A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.242"></path>
+            <path d="m8 17 4-4 4 4"></path>
+          </svg>
+          <span id="btnSyncCloudLabel">Sync to Cloud</span>
+        </button>
+        <div id="cloudSyncStatus" class="cloud-sync-feedback" role="status" aria-live="polite" hidden></div>
+        <div class="footer-utilities">
+          <button id="btnExportCsv" class="btn btn-outline" type="button" disabled>
+            <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+            CSV
+          </button>
+          <button id="btnExportXlsx" class="btn btn-outline" type="button" disabled>
+            <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+            Excel
+          </button>
+          <button id="btnDeduplicate" class="btn btn-outline" type="button" disabled title="Remove duplicate records based on Phone, URL, or Name">
+            <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M7 12h10"/><path d="M10 18h4"/></svg>
+            Dedupe
+          </button>
+          <button id="btnClear" class="btn btn-link" type="button" title="Clear all extracted leads">Clear</button>
+        </div>
+      </footer>
+    </div>
+
+    <!-- ===================================================================
+         VIEW 3: Email & Social Extractor
+         =================================================================== -->
+    <div id="viewContacts" class="tool-view" hidden>
+      <section class="section">
+        <div class="segmented-control" role="tablist" aria-label="Contact extraction source">
+          <button id="btnContactsModePage" class="segmented-btn is-active" type="button" role="tab" aria-selected="true">Current Page</button>
+          <button id="btnContactsModeBulk" class="segmented-btn" type="button" role="tab" aria-selected="false">Bulk URLs</button>
+        </div>
+
+        <div id="contactsBulkPanel" class="contacts-bulk-panel" hidden>
+          <textarea id="contactsUrlInput" placeholder="https://example-agency.com&#10;https://studio-milan.it&#10;https://bakery-rome.com" rows="3"></textarea>
+        </div>
+
+        <label class="checkbox-row">
+          <input id="contactsDeepScan" type="checkbox" checked />
+          <span>Deep scan Contact &amp; About links on the same site</span>
+        </label>
+
+        <button id="btnContactsScan" class="btn btn-primary full-width" type="button">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="8"></circle>
+            <path d="m21 21-4.3-4.3"></path>
+          </svg>
+          <span id="btnContactsScanLabel">Scan Current Page</span>
+        </button>
+      </section>
+
+      <section class="dashboard">
+        <div class="dash-grid">
+          <div class="dash-metric">
+            <span class="metric-title">Sites</span>
+            <span id="contactsMetricPages" class="metric-num">0</span>
+          </div>
+          <div class="dash-metric">
+            <span class="metric-title">Emails</span>
+            <span id="contactsMetricEmails" class="metric-num">0</span>
+          </div>
+          <div class="dash-metric">
+            <span class="metric-title">Socials</span>
+            <span id="contactsMetricSocials" class="metric-num">0</span>
+          </div>
+        </div>
+      </section>
+
+      <section class="preview-section">
+        <div class="preview-header">
+          <div class="preview-title-group">
+            <span class="section-label">Extracted contacts</span>
+            <span class="meta-sep" aria-hidden="true">·</span>
+            <span id="contactsCounter" class="counter-tag">0 sites</span>
+          </div>
+          <button id="btnContactsCopyEmails" class="btn btn-enrich" type="button" disabled title="Copy all unique extracted email addresses">
+            Copy Emails
           </button>
         </div>
-      </div>
 
-      <div id="enrichmentProgress" class="enrichment-progress" role="status" aria-live="polite" hidden>
-        <div class="enrichment-progress-heading">
-          <strong id="enrichmentStage">Preparing websites</strong>
-          <span id="enrichmentCount">0/0</span>
+        <div id="contactsProgress" class="enrichment-progress" role="status" aria-live="polite" hidden>
+          <div class="enrichment-progress-heading">
+            <strong id="contactsProgressStage">Scanning</strong>
+            <span id="contactsProgressCount">0/0</span>
+          </div>
+          <div class="enrichment-progress-track">
+            <span id="contactsProgressFill"></span>
+          </div>
+          <div class="enrichment-progress-details">
+            <span id="contactsProgressSite">—</span>
+            <span id="contactsProgressDetail">—</span>
+          </div>
         </div>
-        <div
-          id="enrichmentProgressBar"
-          class="enrichment-progress-track"
-          role="progressbar"
-          aria-label="Website enrichment progress"
-          aria-valuemin="0"
-          aria-valuemax="100"
-          aria-valuenow="0"
-        >
-          <span id="enrichmentProgressFill"></span>
-        </div>
-        <div class="enrichment-progress-details">
-          <span id="enrichmentCurrentSite">Waiting to start</span>
-          <span id="enrichmentResult">No sites processed</span>
-        </div>
-      </div>
 
-      <div class="table-container">
-        <table id="leadsTable">
-          <thead>
-            <tr>
-              <th>Business</th>
-              <th>Phone</th>
-              <th>Website</th>
-              <th>Category</th>
-            </tr>
-          </thead>
-          <tbody id="leadsTableBody">
-            <tr class="empty-row">
-              <td colspan="4">
-                <div class="empty-state">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <path d="M20 10c0 5-8 12-8 12S4 15 4 10a8 8 0 1 1 16 0Z"></path>
-                    <circle cx="12" cy="10" r="2.5"></circle>
-                  </svg>
-                  <strong>No leads extracted yet</strong>
-                  <span>Enter one or more Google Maps queries above and click Start Extraction.</span>
-                </div>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    </section>
+        <div class="table-container">
+          <table>
+            <thead>
+              <tr>
+                <th>Site</th>
+                <th>Emails</th>
+                <th>Socials</th>
+                <th>Phone</th>
+              </tr>
+            </thead>
+            <tbody id="contactsTableBody">
+              <tr class="empty-row">
+                <td colspan="4">
+                  <div class="empty-state">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <rect width="20" height="16" x="2" y="4" rx="2"></rect>
+                      <path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"></path>
+                    </svg>
+                    <strong>No contacts scanned yet</strong>
+                    <span>Open any business website and click Scan Current Page, or switch to Bulk URLs.</span>
+                  </div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
 
-    <!-- Export & Cloud Sync Footer -->
-    <footer class="footer">
-      <button id="btnSyncCloud" class="btn btn-cloud-sync" type="button" disabled title="Push extracted leads and website enrichment directly to your MapLead Cloud account">
-        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M12 13v8"></path>
-          <path d="M4 14.899A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.242"></path>
-          <path d="m8 17 4-4 4 4"></path>
-        </svg>
-        <span id="btnSyncCloudLabel">Sync to Cloud</span>
-      </button>
-      <div id="cloudSyncStatus" class="cloud-sync-feedback" role="status" aria-live="polite" hidden></div>
-      <div class="footer-utilities">
-        <button id="btnExportCsv" class="btn btn-outline" type="button" disabled>
-          <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-          CSV
+      <footer class="footer">
+        <button id="btnContactsSyncCloud" class="btn btn-cloud-sync" type="button" disabled>
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 13v8"></path>
+            <path d="M4 14.899A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.242"></path>
+            <path d="m8 17 4-4 4 4"></path>
+          </svg>
+          <span id="btnContactsSyncCloudLabel">Sync Contacts to Cloud</span>
         </button>
-        <button id="btnExportXlsx" class="btn btn-outline" type="button" disabled>
-          <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
-          Excel
+        <div id="contactsCloudStatus" class="cloud-sync-feedback" role="status" aria-live="polite" hidden></div>
+        <div class="footer-utilities footer-utilities-3">
+          <button id="btnContactsExportCsv" class="btn btn-outline" type="button" disabled>CSV</button>
+          <button id="btnContactsExportXlsx" class="btn btn-outline" type="button" disabled>Excel</button>
+          <button id="btnContactsClear" class="btn btn-link" type="button">Clear</button>
+        </div>
+      </footer>
+    </div>
+
+    <!-- ===================================================================
+         VIEW 4: Smart List & Table Extractor
+         =================================================================== -->
+    <div id="viewLists" class="tool-view" hidden>
+      <section class="section list-controls-card">
+        <button id="btnListDetect" class="btn btn-primary full-width" type="button">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect width="18" height="18" x="3" y="3" rx="2"></rect>
+            <path d="M3 9h18"></path>
+            <path d="M9 21V9"></path>
+          </svg>
+          <span id="btnListDetectLabel">Detect Lists on Page</span>
         </button>
-        <button id="btnDeduplicate" class="btn btn-outline" type="button" disabled title="Remove duplicate records based on Phone, URL, or Name">
-          <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M7 12h10"/><path d="M10 18h4"/></svg>
-          Dedupe
+        <div class="list-secondary-actions">
+          <button id="btnListSwitch" class="btn btn-secondary" type="button" disabled>
+            Switch List <span id="listCandidateIndex" class="mono-inline">0/0</span>
+          </button>
+          <button id="btnListNextPage" class="btn btn-outline" type="button" disabled title="Click the page's Next button and append new rows">
+            Next Page +
+          </button>
+        </div>
+      </section>
+
+      <section class="dashboard">
+        <div class="dash-row">
+          <span class="dash-label">Detected source</span>
+          <span id="listPageSource" class="dash-value highlight">—</span>
+        </div>
+        <div class="dash-grid">
+          <div class="dash-metric">
+            <span class="metric-title">Lists</span>
+            <span id="listMetricFound" class="metric-num">0</span>
+          </div>
+          <div class="dash-metric">
+            <span class="metric-title">Rows</span>
+            <span id="listMetricRows" class="metric-num">0</span>
+          </div>
+          <div class="dash-metric">
+            <span class="metric-title">Columns</span>
+            <span id="listMetricCols" class="metric-num">0</span>
+          </div>
+        </div>
+      </section>
+
+      <section class="preview-section">
+        <div class="preview-header">
+          <div class="preview-title-group">
+            <span class="section-label">Extracted table</span>
+            <span class="meta-sep" aria-hidden="true">·</span>
+            <span id="listCounter" class="counter-tag">0 rows</span>
+          </div>
+          <span id="listPaginationHint" class="section-meta"></span>
+        </div>
+
+        <div class="table-container">
+          <table>
+            <thead id="listTableHead">
+              <tr>
+                <th>Column 1</th>
+                <th>Column 2</th>
+                <th>Link</th>
+              </tr>
+            </thead>
+            <tbody id="listTableBody">
+              <tr class="empty-row">
+                <td colspan="3">
+                  <div class="empty-state">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <line x1="8" x2="21" y1="6" y2="6"></line>
+                      <line x1="8" x2="21" y1="12" y2="12"></line>
+                      <line x1="8" x2="21" y1="18" y2="18"></line>
+                      <line x1="3" x2="3.01" y1="6" y2="6"></line>
+                      <line x1="3" x2="3.01" y1="12" y2="12"></line>
+                      <line x1="3" x2="3.01" y1="18" y2="18"></line>
+                    </svg>
+                    <strong>No list detected yet</strong>
+                    <span>Open any directory, search results page, or table and click Detect Lists on Page.</span>
+                  </div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <footer class="footer">
+        <button id="btnListSyncCloud" class="btn btn-cloud-sync" type="button" disabled>
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 13v8"></path>
+            <path d="M4 14.899A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.242"></path>
+            <path d="m8 17 4-4 4 4"></path>
+          </svg>
+          <span id="btnListSyncCloudLabel">Sync Rows to Cloud</span>
         </button>
-        <button id="btnClear" class="btn btn-link" type="button" title="Clear all extracted leads">Clear</button>
-      </div>
-    </footer>
+        <div id="listCloudStatus" class="cloud-sync-feedback" role="status" aria-live="polite" hidden></div>
+        <div class="footer-utilities footer-utilities-3">
+          <button id="btnListExportCsv" class="btn btn-outline" type="button" disabled>CSV</button>
+          <button id="btnListExportXlsx" class="btn btn-outline" type="button" disabled>Excel</button>
+          <button id="btnListClear" class="btn btn-link" type="button">Clear</button>
+        </div>
+      </footer>
+    </div>
   </div>
 
   <script src="lib/xlsx.full.min.js"></script>
   <script src="popup.js"></script>
+  <script src="tools.js"></script>
 </body>
 </html>

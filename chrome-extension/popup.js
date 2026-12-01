@@ -52,12 +52,67 @@ document.addEventListener("DOMContentLoaded", async () => {
   const btnSyncCloudLabel = document.getElementById("btnSyncCloudLabel");
   const cloudSyncStatus = document.getElementById("cloudSyncStatus");
 
+  // Multi-Tool Hub navigation elements
+  const btnBackHome = document.getElementById("btnBackHome");
+  const headerTitle = document.getElementById("headerTitle");
+  const viewHome = document.getElementById("viewHome");
+  const viewMaps = document.getElementById("viewMaps");
+  const viewContacts = document.getElementById("viewContacts");
+  const viewLists = document.getElementById("viewLists");
+  const toolCardMaps = document.getElementById("toolCardMaps");
+  const toolCardContacts = document.getElementById("toolCardContacts");
+  const toolCardLists = document.getElementById("toolCardLists");
+  const homeMapsCount = document.getElementById("homeMapsCount");
+
+  const TOOL_VIEWS = {
+    home: { el: viewHome, title: "MapLead" },
+    maps: { el: viewMaps, title: "Google Maps" },
+    contacts: { el: viewContacts, title: "Email & Social" },
+    lists: { el: viewLists, title: "List Extractor" }
+  };
+
+  let activeToolView = "home";
   let latestStore = {};
   let isEnrichingWebsites = false;
   let isSyncingCloud = false;
   let isConnectingCloud = false;
   let enrichmentProgressTimer;
   let enrichmentMessageTimer;
+
+  function syncStatusBadgeVisibility() {
+    const state = latestStore.scraperState || "IDLE";
+    const isActiveScrape = state === "RUNNING" || state === "PAUSED";
+    statusBadge.hidden = activeToolView !== "maps" && !isActiveScrape;
+  }
+
+  function openToolView(viewName, persist = true) {
+    const nextView = TOOL_VIEWS[viewName] ? viewName : "home";
+    const prevView = activeToolView;
+    activeToolView = nextView;
+
+    Object.entries(TOOL_VIEWS).forEach(([key, meta]) => {
+      if (meta.el) meta.el.hidden = key !== nextView;
+    });
+
+    if (btnBackHome) btnBackHome.hidden = nextView === "home";
+    if (headerTitle) headerTitle.textContent = TOOL_VIEWS[nextView].title;
+    syncStatusBadgeVisibility();
+
+    if (persist) {
+      chrome.storage.local.set({ activeToolView: nextView }).catch(() => {});
+    }
+
+    window.dispatchEvent(
+      new CustomEvent("maplead:view-changed", {
+        detail: { view: nextView, previousView: prevView }
+      })
+    );
+  }
+
+  if (btnBackHome) btnBackHome.addEventListener("click", () => openToolView("home"));
+  if (toolCardMaps) toolCardMaps.addEventListener("click", () => openToolView("maps"));
+  if (toolCardContacts) toolCardContacts.addEventListener("click", () => openToolView("contacts"));
+  if (toolCardLists) toolCardLists.addEventListener("click", () => openToolView("lists"));
 
   function applyTheme(theme) {
     const resolved = theme === "dark" ? "dark" : "light";
@@ -100,7 +155,8 @@ document.addEventListener("DOMContentLoaded", async () => {
     "stats",
     "websiteEnrichment",
     "cloudConfig",
-    "defaultCloudApiUrl"
+    "defaultCloudApiUrl",
+    "activeToolView"
   ]);
   latestStore = data;
 
@@ -110,6 +166,9 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   hydrateCloudConfigInputs(data.cloudConfig, data.defaultCloudApiUrl);
   updateUI(data);
+
+  const initialView = data.scraperState === "RUNNING" ? "maps" : data.activeToolView || "home";
+  openToolView(initialView, false);
 
   chrome.storage.onChanged.addListener((changes, areaName) => {
     if (areaName === "local") {
@@ -645,6 +704,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 
     statusBadge.textContent = state;
     statusBadge.className = `badge badge-${state.toLowerCase()}`;
+    syncStatusBadgeVisibility();
 
     if (state === "RUNNING") {
       btnStart.disabled = true;
@@ -677,6 +737,9 @@ document.addEventListener("DOMContentLoaded", async () => {
     metricProcessed.textContent = stats.totalProcessed || 0;
     metricSaved.textContent = leads.length;
     liveCounter.textContent = `${leads.length} Leads`;
+    if (homeMapsCount) {
+      homeMapsCount.textContent = `${leads.length} saved`;
+    }
     btnExportCsv.disabled = leads.length === 0;
     btnExportXlsx.disabled = leads.length === 0;
     btnDeduplicate.disabled = leads.length === 0;
@@ -690,6 +753,11 @@ document.addEventListener("DOMContentLoaded", async () => {
         : "Connect & Sync to Cloud";
     }
     updateCloudPanelState(store.cloudConfig, store.defaultCloudApiUrl);
+    window.dispatchEvent(
+      new CustomEvent("maplead:cloud-changed", {
+        detail: getCloudState()
+      })
+    );
     const pendingWebsiteCount = new Set(
       leads
         .map((lead) => getPublicWebsite(lead.website))
@@ -1117,4 +1185,128 @@ document.addEventListener("DOMContentLoaded", async () => {
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
   }
+
+  function getCloudState() {
+    const config = latestStore.cloudConfig || {};
+    return {
+      connected: Boolean(config.apiBaseUrl && config.syncToken),
+      apiBaseUrl: config.apiBaseUrl || "",
+      syncToken: config.syncToken || "",
+      campaignName: config.campaignName || "",
+      defaultCloudApiUrl: latestStore.defaultCloudApiUrl || ""
+    };
+  }
+
+  function exportMatrixToCsv(headers, rows, filename) {
+    const safeHeaders = headers.map((h) => escapeCsvField(h)).join(",");
+    const safeRows = rows.map((row) => row.map((cell) => escapeCsvField(cell)).join(","));
+    const csvContent = "\uFEFF" + [safeHeaders, ...safeRows].join("\r\n");
+    downloadBlob(csvContent, filename, "text/csv;charset=utf-8;");
+  }
+
+  function exportObjectsToExcel(objects, sheetName, filename) {
+    if (typeof XLSX === "undefined") {
+      alert("SheetJS library not detected. Please verify lib/xlsx.full.min.js exists.");
+      return false;
+    }
+    const worksheet = XLSX.utils.json_to_sheet(objects);
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, worksheet, sheetName.slice(0, 31) || "Export");
+    XLSX.writeFile(workbook, filename);
+    return true;
+  }
+
+  async function syncLeadsToCloudBatch({
+    leads,
+    websiteEnrichment = {},
+    defaultCampaignName = "Web Extraction",
+    keywords = [],
+    onProgress
+  }) {
+    const { cloudConfig = {} } = await chrome.storage.local.get("cloudConfig");
+    const parsed = normalizeCloudUrl(cloudConfig.apiBaseUrl);
+
+    if (!parsed || !cloudConfig.syncToken) {
+      cloudSettingsPanel.hidden = false;
+      updateCloudPanelState(cloudConfig, latestStore.defaultCloudApiUrl);
+      await handleCloudWebConnect();
+      return { needsAuth: true };
+    }
+
+    const granted = await ensureCloudPermission(parsed.originPattern);
+    if (!granted) {
+      throw new Error("Permission required to send data to your Cloud App.");
+    }
+
+    const endpoint = `${parsed.baseUrl}/api/extension/sync`;
+    const manifestVersion = chrome.runtime?.getManifest?.()?.version || "1.1.0";
+    const campaignName = (cloudConfig.campaignName || "").trim() || defaultCampaignName;
+
+    const BATCH_SIZE = 150;
+    let totalInserted = 0;
+    let totalUpdated = 0;
+    let totalReceived = 0;
+
+    for (let i = 0; i < leads.length; i += BATCH_SIZE) {
+      const chunk = leads.slice(i, i + BATCH_SIZE);
+      const batchNum = Math.floor(i / BATCH_SIZE) + 1;
+      const totalBatches = Math.ceil(leads.length / BATCH_SIZE);
+      if (typeof onProgress === "function") {
+        onProgress({ batchNum, totalBatches, chunkLength: chunk.length });
+      }
+
+      const response = await fetch(endpoint, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${cloudConfig.syncToken}`
+        },
+        body: JSON.stringify({
+          campaign_name: campaignName,
+          keywords,
+          extension_version: manifestVersion,
+          leads: chunk,
+          websiteEnrichment
+        })
+      });
+
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error(payload.error || `Cloud sync failed (HTTP ${response.status})`);
+      }
+
+      totalReceived += payload.receivedCount || chunk.length;
+      totalInserted += payload.insertedCount || 0;
+      totalUpdated += payload.updatedCount || 0;
+    }
+
+    return {
+      needsAuth: false,
+      totalReceived,
+      totalInserted,
+      totalUpdated
+    };
+  }
+
+  window.MapLeadHost = {
+    openToolView,
+    getCloudState,
+    openCloudConnect: async () => {
+      cloudSettingsPanel.hidden = false;
+      updateCloudPanelState(latestStore.cloudConfig, latestStore.defaultCloudApiUrl);
+      await handleCloudWebConnect();
+    },
+    ensureCloudPermission,
+    normalizeCloudUrl,
+    getPublicWebsite,
+    isValidEmail,
+    readHtmlResponse,
+    escapeCsvField,
+    downloadBlob,
+    exportMatrixToCsv,
+    exportObjectsToExcel,
+    syncLeadsToCloudBatch
+  };
+
+  window.dispatchEvent(new CustomEvent("maplead:host-ready"));
 });

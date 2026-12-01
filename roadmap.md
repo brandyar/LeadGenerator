@@ -1,17 +1,20 @@
 # MapLead Cloud — Product & Engineering Roadmap
 
-This roadmap outlines the planned evolution of **MapLead Cloud** from a Google Maps lead extraction and cloud sync workspace into a full-featured, monetizable B2B local lead intelligence and sales-conversion platform.
+This roadmap outlines the planned evolution of **MapLead Cloud** from a Google Maps lead extraction and cloud sync workspace into a full-featured, monetizable B2B local & web lead intelligence platform.
 
 ---
 
 ## Current Baseline (Completed)
 
 - [x] Universal Chrome Web Store–ready side-panel extension with website-based automatic account pairing (zero embedded user credentials)
+- [x] Tactile 3D extension UI with persistent Light & Dark mode
+- [x] Multi-Tool Extension Hub architecture:
+  - [x] **Google Maps Extractor** (batch keyword scraping, website enrichment, deduplication, CSV/Excel & Cloud Sync)
+  - [x] **Email & Social Extractor** (active tab scan + bulk URL crawler with same-origin `/contact` & `/about` deep scan, one-click Copy Emails, CSV/Excel & Cloud Sync)
+  - [x] **List & Table Extractor** (smart auto-detection of tables, directories & repeated cards with live page highlighting, list switching, Next-Page pagination append, CSV/Excel & Cloud Sync)
 - [x] Multi-user web workspace with persistent `HttpOnly` cookie sessions and automatic token refresh
 - [x] Campaigns & Leads management (search, status pipeline, lead detail drawer, notes, CSV export)
-- [x] Website contact enrichment (public emails, social profiles, page title, meta description)
 - [x] Production Docker / Coolify deployment support
-- [x] Modernized daylight precision UI for the Chrome Extension side panel aligned with the web workspace
 
 ---
 
@@ -65,24 +68,27 @@ This roadmap outlines the planned evolution of **MapLead Cloud** from a Google M
 
 ---
 
-## Phase 3 — Deep Enrichment & Extension Power-Ups
+## Phase 3 — Extension Tool Suite Expansion & Deep Enrichment
 
-**Goal:** Deliver richer buying-intent data and make large extraction runs resilient.
+**Goal:** Expand the multi-tool Chrome Extension into a complete web & lead data extraction suite while deepening buying-intent enrichment.
 
-### 3.1 Website Tech Stack & Ad Pixel Detection
+### 3.1 Additional Extension Extractors
+- [ ] **Bulk Page Extractor:** Accept a list of similar detail-page URLs (e.g. from List Extractor) and automatically open/extract uniform fields from every page.
+- [ ] **Page Text & Metadata Extractor:** Extract clean readable article/page body copy, SEO meta tags, headings, and structured schema (JSON-LD) for AI research and outreach context.
+- [ ] **Shopify Store Extractor (Optional E-commerce Tool):** Extract a store's full product catalog into Shopify-import CSV format (ideal for e-commerce agencies).
+- [ ] **Bulk Image Downloader (Optional Utility):** Filter by resolution/format and bulk-download images from any webpage.
+- [ ] **Background Auto-Sync Batching:** Optional toggle in Google Maps Extractor to push leads in batches of 20 automatically during long scrapes.
+- [ ] **Live Cloud Duplicate Indicator:** Highlight businesses on Google Maps that already exist in the user's cloud workspace.
+
+### 3.2 Website Tech Stack & Ad Pixel Detection
 - [ ] Extend website scanning to detect common platforms and marketing maturity signals:
   - CMS / E-commerce: WordPress, Shopify, Wix, Squarespace, Webflow
   - Active Ad Spend Indicators: Google Ads tag, Meta/Facebook Pixel, TikTok Pixel, Google Analytics
   - Technical Hygiene: HTTPS status and mobile viewport meta presence
-- [ ] Store detected signals on each lead and expose them as filters in the web dashboard.
 
-### 3.2 Email Deliverability Verification
+### 3.3 Email Deliverability Verification
 - [ ] Add server-side email verification checks (syntax, disposable domain filter, DNS MX record lookup, role-based classification like `info@` vs personal inbox).
 - [ ] Mark email quality (`Verified`, `Role-Based`, `Unreachable`) to protect users' sender reputation before cold outreach.
-
-### 3.3 Chrome Extension Resilience & Cloud Awareness
-- [ ] **Background Auto-Sync Batching:** Optional toggle in the extension to automatically push leads in batches of 20 during long extractions so data is never lost if Chrome closes.
-- [ ] **Live Cloud Duplicate Indicator:** Query synced lead hashes for the active campaign so the extension highlights businesses already saved in the cloud workspace.
 
 ---
 
@@ -109,6 +115,7 @@ This roadmap outlines the planned evolution of **MapLead Cloud** from a Google M
 ## Architectural & Security Guardrails (Non-Negotiable Across All Phases)
 
 - **Universal Extension Distribution:** Extension packages must remain 100% user-agnostic (no personal tokens or account details embedded in downloads).
+- **Least-Privilege Permissions:** Keep website access strictly scoped via `activeTab` and `optional_host_permissions` for Chrome Web Store compliance.
 - **Session Security:** Keep web authentication strictly in `HttpOnly` cookies with automatic token refresh and origin/header verification on state-changing requests.
 - **Data Integrity:** Sanitize and bound all inbound payloads (including URL keys and long text fields) before writing to cloud storage.
 - **Clean White-Label UX:** Keep all internal infrastructure details invisible in user-facing copy and error messages.
