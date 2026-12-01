@@ -1,10 +1,9 @@
 {
   "manifest_version": 3,
-  "name": "MapLead — Web & Maps Lead Extractor",
-  "version": "1.2.1",
-  "description": "Extract business leads, emails, social profiles, and structured lists from Google Maps and web pages with MapLead Cloud sync.",
+  "name": "MapLead — Local Business Organizer & CRM Sync",
+  "version": "1.3.0",
+  "description": "Organize public local business listings, enrich their official websites for public contact details, and export to CSV, Excel, or MapLead Cloud.",
   "permissions": [
-    "activeTab",
     "storage",
     "tabs",
     "scripting",

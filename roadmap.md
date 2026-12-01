@@ -1,17 +1,15 @@
 # MapLead Cloud — Product & Engineering Roadmap
 
-This roadmap outlines the planned evolution of **MapLead Cloud** from a Google Maps lead extraction and cloud sync workspace into a full-featured, monetizable B2B local & web lead intelligence platform.
+This roadmap outlines the planned evolution of **MapLead Cloud** as a focused, Chrome Web Store–compliant local business lead organizer, official website enricher, and B2B mini-CRM platform.
 
 ---
 
 ## Current Baseline (Completed)
 
-- [x] Universal Chrome Web Store–ready side-panel extension with website-based automatic account pairing (zero embedded user credentials)
+- [x] Single-purpose, Chrome Web Store–compliant side-panel extension (**MapLead — Local Business Organizer & CRM Sync**) with trademark-safe branding, least-privilege permissions, and automatic website-based account pairing (zero embedded user credentials)
 - [x] Tactile 3D extension UI with persistent Light & Dark mode
-- [x] Multi-Tool Extension Hub architecture:
-  - [x] **Google Maps Extractor** (batch keyword scraping, website enrichment, deduplication, CSV/Excel & Cloud Sync)
-  - [x] **Email & Social Extractor** (active tab scan + bulk URL crawler with same-origin `/contact` & `/about` deep scan, one-click Copy Emails, CSV/Excel & Cloud Sync)
-  - [x] **List & Table Extractor** (smart auto-detection of tables, directories & repeated cards with live page highlighting, list switching, Next-Page pagination append, CSV/Excel & Cloud Sync)
+- [x] Local business batch collection with live progress metrics, smart deduplication, and CSV/Excel export
+- [x] Built-in **Official Website Enrichment** (per-domain permission prompt, homepage + same-origin `/contact` & `/about` deep scan for public emails, social profiles, and metadata)
 - [x] Multi-user web workspace with persistent `HttpOnly` cookie sessions and automatic token refresh
 - [x] Campaigns & Leads management (search, status pipeline, lead detail drawer, notes, CSV export)
 - [x] Production Docker / Coolify deployment support
@@ -20,7 +18,7 @@ This roadmap outlines the planned evolution of **MapLead Cloud** from a Google M
 
 ## Phase 1 — Data Quality & High-Intent Lead Intelligence (High Impact / Quick Wins)
 
-**Goal:** Turn raw extracted records into immediately actionable sales prospects with minimal manual sorting.
+**Goal:** Turn raw business listings into immediately actionable sales prospects with minimal manual sorting.
 
 ### 1.1 Automated Opportunity Signals & Lead Scoring
 - [ ] Compute a transparent **Lead Score (0–100)** and structured opportunity signals on lead ingest and enrichment:
@@ -39,20 +37,20 @@ This roadmap outlines the planned evolution of **MapLead Cloud** from a Google M
 - [ ] Add combined multi-criteria filtering (has email, has website, rating range, city, opportunity signal, status) with **Saved Views / Smart Segments** per user.
 
 ### 1.3 Cross-Campaign Smart Deduplication & Merging
-- [ ] Detect duplicates across campaigns by normalized phone, website domain, or Maps URL key.
+- [ ] Detect duplicates across campaigns by normalized phone, website domain, or listing URL key.
 - [ ] Merge new enrichment data into existing leads without overwriting user-authored CRM status, tags, or notes.
 
 ---
 
 ## Phase 2 — Mini-CRM & Outreach Automation
 
-**Goal:** Keep users inside MapLead Cloud after extraction by closing the gap between "found a lead" and "booked a meeting".
+**Goal:** Keep users inside MapLead Cloud after collection by closing the gap between "found a business" and "booked a meeting".
 
-### 2.1 AI-Personalized Outreach Generator
+### 2.1 Personalized Outreach Generator
 - [ ] Inside the Lead Detail Drawer, add a one-click **Draft Outreach** action supporting:
   - Cold Email (subject + concise personalized body)
   - WhatsApp / Direct Message pitch
-- [ ] Personalize drafts using real lead attributes (business category, city, Google rating/review count, website description, and detected gaps such as missing website or social links).
+- [ ] Personalize drafts using real business attributes (category, city, rating/review count, website description, and detected gaps such as missing website or social links).
 - [ ] Support customizable user offer templates (e.g., Web Design, Local SEO, Paid Ads, Reputation Management).
 
 ### 2.2 Activity Timeline, Follow-Up Reminders & Quick Launchers
@@ -62,33 +60,30 @@ This roadmap outlines the planned evolution of **MapLead Cloud** from a Google M
 
 ### 2.3 Outbound Webhooks & Native Integrations
 - [ ] Allow users to configure outbound webhooks (e.g., Zapier, Make, n8n, custom CRM) triggered when:
-  - New leads are synced from the extension
+  - New listings are synced from the extension
   - A lead moves to `Qualified` or `Won`
 - [ ] Add direct **Push to Google Sheets** integration so agencies can share live lead sheets with clients without manual CSV exports.
 
 ---
 
-## Phase 3 — Extension Tool Suite Expansion & Deep Enrichment
+## Phase 3 — Deep Business Website Intelligence & Extension Polish
 
-**Goal:** Expand the multi-tool Chrome Extension into a complete web & lead data extraction suite while deepening buying-intent enrichment.
+**Goal:** Strengthen the single-purpose local B2B workflow without adding unrelated general-purpose scrapers (any general webpage/table extractor should ship as a separate, standalone extension to protect Chrome Web Store compliance).
 
-### 3.1 Additional Extension Extractors
-- [ ] **Bulk Page Extractor:** Accept a list of similar detail-page URLs (e.g. from List Extractor) and automatically open/extract uniform fields from every page.
-- [ ] **Page Text & Metadata Extractor:** Extract clean readable article/page body copy, SEO meta tags, headings, and structured schema (JSON-LD) for AI research and outreach context.
-- [ ] **Shopify Store Extractor (Optional E-commerce Tool):** Extract a store's full product catalog into Shopify-import CSV format (ideal for e-commerce agencies).
-- [ ] **Bulk Image Downloader (Optional Utility):** Filter by resolution/format and bulk-download images from any webpage.
-- [ ] **Background Auto-Sync Batching:** Optional toggle in Google Maps Extractor to push leads in batches of 20 automatically during long scrapes.
-- [ ] **Live Cloud Duplicate Indicator:** Highlight businesses on Google Maps that already exist in the user's cloud workspace.
+### 3.1 Extension Workflow Enhancements
+- [ ] **Background Auto-Sync Batching:** Optional toggle to sync listings in batches of 20 automatically during long collection sessions.
+- [ ] **Live Cloud Duplicate Indicator:** Highlight businesses that already exist in the user's cloud workspace.
+- [ ] **Chrome Web Store Readiness Pack:** Public Privacy Policy page, permission justification notes, and store screenshots.
 
-### 3.2 Website Tech Stack & Ad Pixel Detection
-- [ ] Extend website scanning to detect common platforms and marketing maturity signals:
+### 3.2 Website Tech Stack & Marketing Maturity Signals
+- [ ] Extend business website enrichment to detect common platforms and marketing signals:
   - CMS / E-commerce: WordPress, Shopify, Wix, Squarespace, Webflow
   - Active Ad Spend Indicators: Google Ads tag, Meta/Facebook Pixel, TikTok Pixel, Google Analytics
   - Technical Hygiene: HTTPS status and mobile viewport meta presence
 
 ### 3.3 Email Deliverability Verification
 - [ ] Add server-side email verification checks (syntax, disposable domain filter, DNS MX record lookup, role-based classification like `info@` vs personal inbox).
-- [ ] Mark email quality (`Verified`, `Role-Based`, `Unreachable`) to protect users' sender reputation before cold outreach.
+- [ ] Mark email quality (`Verified`, `Role-Based`, `Unreachable`) to protect users' sender reputation before outreach.
 
 ---
 
@@ -98,13 +93,13 @@ This roadmap outlines the planned evolution of **MapLead Cloud** from a Google M
 
 ### 4.1 Conversion Funnel & Keyword ROI Analytics
 - [ ] Add an **Analytics** section showing:
-  - Extraction-to-Enrichment rate (% of leads with verified email/socials)
+  - Collection-to-Enrichment rate (% of businesses with public email/socials)
   - Pipeline funnel conversion (`New` → `Qualified` → `Contacted` → `Replied` → `Won`)
-  - Best-performing keywords, cities, and business categories by reply/win rate.
+  - Best-performing queries, cities, and business categories by reply/win rate.
 
 ### 4.2 Usage Quotas, Plans & Billing
-- [ ] Introduce monthly usage meters (synced leads, enriched websites, AI outreach drafts) visible in the account area.
-- [ ] Enforce server-side plan limits (`Free`, `Pro`, `Agency`) and integrate subscription billing (Stripe / payment gateway) with automated webhook plan upgrades.
+- [ ] Introduce monthly usage meters (synced leads, enriched websites, outreach drafts) visible in the account area.
+- [ ] Enforce server-side plan limits (`Free`, `Pro`, `Agency`) and integrate subscription billing with automated webhook plan upgrades.
 
 ### 4.3 Multi-User Team Workspaces
 - [ ] Support shared team workspaces with role-based access (`Owner`, `Manager`, `Sales Rep`).
@@ -114,8 +109,8 @@ This roadmap outlines the planned evolution of **MapLead Cloud** from a Google M
 
 ## Architectural & Security Guardrails (Non-Negotiable Across All Phases)
 
+- **Chrome Web Store Single-Purpose Discipline:** Keep MapLead strictly focused on local business listing organization, official business website enrichment, and MapLead Cloud CRM sync.
 - **Universal Extension Distribution:** Extension packages must remain 100% user-agnostic (no personal tokens or account details embedded in downloads).
-- **Least-Privilege Permissions:** Keep website access strictly scoped via `activeTab` and `optional_host_permissions` for Chrome Web Store compliance.
+- **Least-Privilege Permissions:** Keep website access strictly scoped via `host_permissions` (Maps only) and per-domain `optional_host_permissions` requested only on explicit user action.
 - **Session Security:** Keep web authentication strictly in `HttpOnly` cookies with automatic token refresh and origin/header verification on state-changing requests.
-- **Data Integrity:** Sanitize and bound all inbound payloads (including URL keys and long text fields) before writing to cloud storage.
 - **Clean White-Label UX:** Keep all internal infrastructure details invisible in user-facing copy and error messages.

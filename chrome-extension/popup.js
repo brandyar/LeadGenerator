@@ -1,5 +1,6 @@
 /**
- * Google Maps Lead Extractor - Popup Controller
+ * MapLead — Local Business Organizer & Official Website Enricher
+ * Side-Panel Controller
  */
 
 document.addEventListener("DOMContentLoaded", async () => {
@@ -11,6 +12,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   const btnExportCsv = document.getElementById("btnExportCsv");
   const btnExportXlsx = document.getElementById("btnExportXlsx");
   const btnEnrichWebsites = document.getElementById("btnEnrichWebsites");
+  const btnEnrichLabel = document.getElementById("btnEnrichLabel");
   const btnDeduplicate = document.getElementById("btnDeduplicate");
   const btnClear = document.getElementById("btnClear");
 
@@ -52,67 +54,14 @@ document.addEventListener("DOMContentLoaded", async () => {
   const btnSyncCloudLabel = document.getElementById("btnSyncCloudLabel");
   const cloudSyncStatus = document.getElementById("cloudSyncStatus");
 
-  // Multi-Tool Hub navigation elements
-  const btnBackHome = document.getElementById("btnBackHome");
-  const headerTitle = document.getElementById("headerTitle");
-  const viewHome = document.getElementById("viewHome");
-  const viewMaps = document.getElementById("viewMaps");
-  const viewContacts = document.getElementById("viewContacts");
-  const viewLists = document.getElementById("viewLists");
-  const toolCardMaps = document.getElementById("toolCardMaps");
-  const toolCardContacts = document.getElementById("toolCardContacts");
-  const toolCardLists = document.getElementById("toolCardLists");
-  const homeMapsCount = document.getElementById("homeMapsCount");
-
-  const TOOL_VIEWS = {
-    home: { el: viewHome, title: "MapLead" },
-    maps: { el: viewMaps, title: "Google Maps" },
-    contacts: { el: viewContacts, title: "Email & Social" },
-    lists: { el: viewLists, title: "List Extractor" }
-  };
-
-  let activeToolView = "home";
   let latestStore = {};
   let isEnrichingWebsites = false;
   let isSyncingCloud = false;
   let isConnectingCloud = false;
+  let clearConfirmArmed = false;
+  let clearConfirmTimer;
   let enrichmentProgressTimer;
   let enrichmentMessageTimer;
-
-  function syncStatusBadgeVisibility() {
-    const state = latestStore.scraperState || "IDLE";
-    const isActiveScrape = state === "RUNNING" || state === "PAUSED";
-    statusBadge.hidden = activeToolView !== "maps" && !isActiveScrape;
-  }
-
-  function openToolView(viewName, persist = true) {
-    const nextView = TOOL_VIEWS[viewName] ? viewName : "home";
-    const prevView = activeToolView;
-    activeToolView = nextView;
-
-    Object.entries(TOOL_VIEWS).forEach(([key, meta]) => {
-      if (meta.el) meta.el.hidden = key !== nextView;
-    });
-
-    if (btnBackHome) btnBackHome.hidden = nextView === "home";
-    if (headerTitle) headerTitle.textContent = TOOL_VIEWS[nextView].title;
-    syncStatusBadgeVisibility();
-
-    if (persist) {
-      chrome.storage.local.set({ activeToolView: nextView }).catch(() => {});
-    }
-
-    window.dispatchEvent(
-      new CustomEvent("maplead:view-changed", {
-        detail: { view: nextView, previousView: prevView }
-      })
-    );
-  }
-
-  if (btnBackHome) btnBackHome.addEventListener("click", () => openToolView("home"));
-  if (toolCardMaps) toolCardMaps.addEventListener("click", () => openToolView("maps"));
-  if (toolCardContacts) toolCardContacts.addEventListener("click", () => openToolView("contacts"));
-  if (toolCardLists) toolCardLists.addEventListener("click", () => openToolView("lists"));
 
   function applyTheme(theme) {
     const resolved = theme === "dark" ? "dark" : "light";
@@ -138,13 +87,13 @@ document.addEventListener("DOMContentLoaded", async () => {
     });
   }
 
-  // Ensure default public Cloud App URL is loaded from cloud-config.json if present
+  // Load default public Cloud App URL from cloud-config.json if bundled
   try {
     await new Promise((resolve) => {
       chrome.runtime.sendMessage({ action: "CLOUD_BOOTSTRAP" }, () => resolve());
     });
   } catch {
-    // Ignore if background worker is waking up
+    // Ignore if background service worker is waking up
   }
 
   const data = await chrome.storage.local.get([
@@ -155,8 +104,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     "stats",
     "websiteEnrichment",
     "cloudConfig",
-    "defaultCloudApiUrl",
-    "activeToolView"
+    "defaultCloudApiUrl"
   ]);
   latestStore = data;
 
@@ -167,10 +115,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   hydrateCloudConfigInputs(data.cloudConfig, data.defaultCloudApiUrl);
   updateUI(data);
 
-  const initialView = data.scraperState === "RUNNING" ? "maps" : data.activeToolView || "home";
-  openToolView(initialView, false);
-
-  chrome.storage.onChanged.addListener((changes, areaName) => {
+  chrome.storage.onChanged.addListener((_changes, areaName) => {
     if (areaName === "local") {
       chrome.storage.local.get(
         [
@@ -205,9 +150,11 @@ document.addEventListener("DOMContentLoaded", async () => {
   btnStart.addEventListener("click", () => {
     const rawText = keywordInput.value.trim();
     if (!rawText) {
-      alert("Please enter at least one keyword.");
+      setCloudSyncFeedback("Enter at least one search query above first.", true);
+      keywordInput.focus();
       return;
     }
+    cloudSyncStatus.hidden = true;
     const keywords = rawText.split("\n").map((k) => k.trim()).filter((k) => k.length > 0);
     chrome.runtime.sendMessage({ action: "START_EXTRACTION", keywords });
   });
@@ -225,6 +172,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   });
 
   btnEnrichWebsites.addEventListener("click", enrichWebsites);
+
   btnCloudSettings.addEventListener("click", () => {
     const isConnected = Boolean(
       latestStore.cloudConfig?.apiBaseUrl && latestStore.cloudConfig?.syncToken
@@ -249,6 +197,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       updateCloudPanelState(latestStore.cloudConfig, latestStore.defaultCloudApiUrl);
     }
   });
+
   btnCloseCloudConfig.addEventListener("click", () => {
     cloudSettingsPanel.hidden = true;
   });
@@ -261,25 +210,43 @@ document.addEventListener("DOMContentLoaded", async () => {
   btnSaveCloudConfig.addEventListener("click", handleSaveCloudConfig);
   btnSyncCloud.addEventListener("click", syncLeadsToCloud);
 
+  function resetClearConfirm() {
+    clearConfirmArmed = false;
+    clearTimeout(clearConfirmTimer);
+    btnClear.textContent = "Clear";
+  }
+
   btnClear.addEventListener("click", async () => {
-    if (confirm("Clear all extracted leads and reset counters?")) {
-      const resetData = {
-        leads: [],
-        websiteEnrichment: {},
-        stats: { totalFound: 0, totalProcessed: 0 },
-        currentKeywordIndex: 0
-      };
-      await chrome.storage.local.set(resetData);
-      latestStore = { ...latestStore, ...resetData };
-      updateUI(latestStore);
+    const currentLeads = latestStore.leads || [];
+    if (currentLeads.length === 0) return;
+
+    if (!clearConfirmArmed) {
+      clearConfirmArmed = true;
+      btnClear.textContent = "Confirm?";
+      setCloudSyncFeedback("Click Confirm? again within 4 seconds to clear all saved listings.");
+      clearTimeout(clearConfirmTimer);
+      clearConfirmTimer = setTimeout(resetClearConfirm, 4000);
+      return;
     }
+
+    resetClearConfirm();
+    const resetData = {
+      leads: [],
+      websiteEnrichment: {},
+      stats: { totalFound: 0, totalProcessed: 0 },
+      currentKeywordIndex: 0
+    };
+    await chrome.storage.local.set(resetData);
+    latestStore = { ...latestStore, ...resetData };
+    setCloudSyncFeedback("All saved listings cleared.");
+    updateUI(latestStore);
   });
 
-  // حذف هوشمند رکوردهای تکراری
+  // Remove duplicate listings using normalized phone, Maps URL, or business name
   btnDeduplicate.addEventListener("click", async () => {
     const { leads = [] } = await chrome.storage.local.get("leads");
     if (leads.length === 0) {
-      alert("No leads found to deduplicate.");
+      setCloudSyncFeedback("No listings available to deduplicate.", true);
       return;
     }
 
@@ -287,12 +254,10 @@ document.addEventListener("DOMContentLoaded", async () => {
     const uniqueLeads = [];
 
     for (const lead of leads) {
-      // استخراج شناسه‌های یکتا
       const phoneDigits = lead.phone ? lead.phone.replace(/\D/g, "") : null;
       const cleanUrl = lead.mapsUrl ? lead.mapsUrl.split("?")[0] : null;
       const nameKey = lead.name ? lead.name.trim().toLowerCase() : null;
 
-      // کلیدهای متمایز برای جلوگیری از هم‌پوشانی
       const phoneIdentifier = phoneDigits && phoneDigits.length >= 7 ? `phone:${phoneDigits}` : null;
       const urlIdentifier = cleanUrl ? `url:${cleanUrl}` : null;
       const nameIdentifier = nameKey ? `name:${nameKey}` : null;
@@ -317,7 +282,11 @@ document.addEventListener("DOMContentLoaded", async () => {
       stats: { totalFound: uniqueLeads.length, totalProcessed: uniqueLeads.length }
     });
 
-    alert(`Deduplication finished!\nRemoved ${removedCount} duplicate record(s).\nTotal unique records: ${uniqueLeads.length}`);
+    setCloudSyncFeedback(
+      removedCount > 0
+        ? `Removed ${removedCount} duplicate${removedCount === 1 ? "" : "s"} · ${uniqueLeads.length} unique listings kept.`
+        : `All ${uniqueLeads.length} listings are already unique.`
+    );
   });
 
   btnExportCsv.addEventListener("click", async () => {
@@ -326,7 +295,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       "websiteEnrichment"
     ]);
     if (leads.length === 0) {
-      alert("No data available to export.");
+      setCloudSyncFeedback("No saved listings available to export.", true);
       return;
     }
     exportToCsv(prepareExportData(leads, websiteEnrichment));
@@ -338,11 +307,15 @@ document.addEventListener("DOMContentLoaded", async () => {
       "websiteEnrichment"
     ]);
     if (leads.length === 0) {
-      alert("No data available to export.");
+      setCloudSyncFeedback("No saved listings available to export.", true);
       return;
     }
     exportToExcel(prepareExportData(leads, websiteEnrichment));
   });
+
+  /* ==========================================================================
+     Official Business Website Enrichment (Homepage + Same-Origin Contact/About)
+     ========================================================================== */
 
   async function enrichWebsites() {
     if (isEnrichingWebsites) return;
@@ -360,17 +333,17 @@ document.addEventListener("DOMContentLoaded", async () => {
 
     const websites = [...websitesByHost.entries()];
     if (websites.length === 0) {
-      showEnrichmentMessage("No new websites");
+      showEnrichmentMessage("All enriched");
       return;
     }
 
     isEnrichingWebsites = true;
     btnEnrichWebsites.disabled = true;
-    btnEnrichWebsites.textContent = "Working…";
+    setEnrichButtonText("Working…");
     updateEnrichmentProgress({
       stage: "Waiting for permission",
-      current: `${websites.length} website domain${websites.length === 1 ? "" : "s"} selected`,
-      details: "Chrome will request access to these domains only.",
+      current: `${websites.length} business domain${websites.length === 1 ? "" : "s"}`,
+      details: "Chrome will request access to these listed domains only.",
       completed: 0,
       total: websites.length
     });
@@ -381,17 +354,17 @@ document.addEventListener("DOMContentLoaded", async () => {
         origins: websites.flatMap(([host]) => [`http://${host}/*`, `https://${host}/*`])
       });
     } catch (error) {
-      console.error("[Extractor] Website permission request failed:", error);
+      console.error("[MapLead] Website permission request failed:", error);
     }
 
     if (!granted) {
       isEnrichingWebsites = false;
       updateUI(latestStore);
-      showEnrichmentMessage("Access not granted");
+      showEnrichmentMessage("Not granted");
       updateEnrichmentProgress({
         stage: "Permission not granted",
-        current: "No websites were opened",
-        details: "Allow the requested domains to run enrichment.",
+        current: "No websites were checked",
+        details: "Allow access to the listed business domains to enrich.",
         completed: 0,
         total: websites.length
       });
@@ -402,16 +375,17 @@ document.addEventListener("DOMContentLoaded", async () => {
     let completed = 0;
     let failed = 0;
     for (const [host, url] of websites) {
-      btnEnrichWebsites.textContent = "Working…";
+      setEnrichButtonText("Working…");
       updateEnrichmentProgress({
-        stage: "Scanning website",
+        stage: "Checking business website",
         current: host,
-        details: "Reading the homepage for public contact details.",
+        details: "Scanning homepage & Contact/About pages…",
         completed,
         total: websites.length,
         failed,
         active: true
       });
+
       let enrichment;
       let fetchedSuccessfully = false;
       try {
@@ -424,7 +398,7 @@ document.addEventListener("DOMContentLoaded", async () => {
         fetchedSuccessfully = true;
       } catch (error) {
         failed++;
-        console.warn(`[Extractor] Could not enrich ${host}:`, error);
+        console.warn(`[MapLead] Could not enrich ${host}:`, error);
         enrichment = {
           status: "failed",
           error: error.message,
@@ -436,20 +410,20 @@ document.addEventListener("DOMContentLoaded", async () => {
         await saveWebsiteEnrichment(host, enrichment);
       } catch (error) {
         if (fetchedSuccessfully) failed++;
-        console.error(`[Extractor] Could not save enrichment for ${host}:`, error);
+        console.error(`[MapLead] Could not save enrichment for ${host}:`, error);
       }
 
       completed++;
       const emailsFound = enrichment.emails?.length || 0;
       const socialLinksFound = enrichment.socialLinks?.length || 0;
       updateEnrichmentProgress({
-        stage: fetchedSuccessfully ? "Website scanned" : "Website unavailable",
+        stage: fetchedSuccessfully ? "Website enriched" : "Website unavailable",
         current: host,
         details: fetchedSuccessfully
           ? emailsFound || socialLinksFound
-            ? `${emailsFound} email${emailsFound === 1 ? "" : "s"} · ${socialLinksFound} social links`
+            ? `${emailsFound} email${emailsFound === 1 ? "" : "s"} · ${socialLinksFound} social${socialLinksFound === 1 ? "" : "s"}`
             : "No public contact details found"
-          : "Could not read this website. You can try again later.",
+          : "Could not read this website. Try again later.",
         completed,
         total: websites.length,
         failed
@@ -465,17 +439,9 @@ document.addEventListener("DOMContentLoaded", async () => {
       const { websiteEnrichment = {} } = await chrome.storage.local.get("websiteEnrichment");
       latestStore.websiteEnrichment = websiteEnrichment;
     } catch (error) {
-      console.error("[Extractor] Could not reload website enrichment data:", error);
+      console.error("[MapLead] Could not reload enrichment data:", error);
       updateUI(latestStore);
-      showEnrichmentMessage("Could not load results");
-      updateEnrichmentProgress({
-        stage: "Could not load results",
-        current: "Enrichment finished",
-        details: "Check extension storage and try again.",
-        completed,
-        total: websites.length,
-        failed
-      });
+      showEnrichmentMessage("Load failed");
       hideEnrichmentProgressAfterDelay();
       return;
     }
@@ -484,7 +450,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     showEnrichmentMessage(failed ? `${completed - failed} done · ${failed} failed` : `${completed} enriched`);
     updateEnrichmentProgress({
       stage: failed ? "Enrichment finished with errors" : "Enrichment complete",
-      current: "All selected domains processed",
+      current: "All listed business websites checked",
       details: `${completed - failed} succeeded · ${failed} failed`,
       completed,
       total: websites.length,
@@ -499,7 +465,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     await chrome.storage.local.set({ websiteEnrichment });
   }
 
-  async function fetchWebsiteDetails(url, expectedHost) {
+  async function fetchHtmlDocument(url, expectedHost) {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 10000);
 
@@ -510,10 +476,11 @@ document.addEventListener("DOMContentLoaded", async () => {
         redirect: "follow"
       });
       if (!response.ok) throw new Error(`Website returned HTTP ${response.status}`);
+
       const requestedUrl = new URL(url);
       const finalUrl = new URL(response.url);
       if (
-        finalUrl.hostname !== expectedHost ||
+        finalUrl.hostname.toLowerCase() !== expectedHost ||
         !["http:", "https:"].includes(finalUrl.protocol) ||
         (requestedUrl.protocol === "https:" && finalUrl.protocol !== "https:")
       ) {
@@ -527,65 +494,142 @@ document.addEventListener("DOMContentLoaded", async () => {
 
       const html = await readHtmlResponse(response, 512 * 1024);
       const doc = new DOMParser().parseFromString(html, "text/html");
-      const description =
-        doc.querySelector('meta[name="description" i]')?.content ||
-        doc.querySelector('meta[property="og:description" i]')?.content ||
-        "";
-
-      const emails = new Set();
-      doc.querySelectorAll('a[href^="mailto:"]').forEach((link) => {
-        const email = link.getAttribute("href").slice(7).split("?")[0].trim().toLowerCase();
-        if (isValidEmail(email)) emails.add(email);
-      });
-
-      const visibleContent = doc.body?.cloneNode(true);
-      visibleContent?.querySelectorAll("script, style, noscript, svg").forEach((node) => node.remove());
-      const emailMatches = (visibleContent?.textContent || "").match(
-        /(?<![a-z0-9._%+-])[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}(?![a-z0-9.-])/gi
-      ) || [];
-      emailMatches.forEach((email) => {
-        const normalized = email.toLowerCase();
-        if (isValidEmail(normalized)) emails.add(normalized);
-      });
-
-      const socialHosts = [
-        "facebook.com",
-        "instagram.com",
-        "linkedin.com",
-        "youtube.com",
-        "tiktok.com",
-        "x.com",
-        "twitter.com"
-      ];
-      const socialLinks = new Set();
-      doc.querySelectorAll("a[href]").forEach((link) => {
-        try {
-          const socialUrl = new URL(link.href);
-          const hostname = socialUrl.hostname.toLowerCase();
-          if (
-            socialUrl.protocol.startsWith("http") &&
-            socialHosts.some((host) => hostname === host || hostname.endsWith(`.${host}`))
-          ) {
-            socialUrl.hash = "";
-            socialLinks.add(socialUrl.href);
-          }
-        } catch {
-          // Ignore malformed page links.
-        }
-      });
-
-      return {
-        pageTitle: (doc.title || "").trim().slice(0, 250),
-        metaDescription: description.trim().slice(0, 1000),
-        emails: [...emails].slice(0, 10),
-        socialLinks: [...socialLinks].slice(0, 10)
-      };
+      return { doc, finalUrl };
     } catch (error) {
       if (error.name === "AbortError") throw new Error("Website request timed out");
       throw error;
     } finally {
       clearTimeout(timeoutId);
     }
+  }
+
+  function extractContactsFromDocument(doc, baseUrl, emailsSet, socialsSet) {
+    // 1. Explicit mailto links
+    doc.querySelectorAll('a[href^="mailto:"]').forEach((link) => {
+      const raw = (link.getAttribute("href") || "").slice(7).split("?")[0];
+      const decoded = safeDecodeURIComponent(raw).trim().toLowerCase();
+      if (isValidEmail(decoded)) emailsSet.add(decoded);
+    });
+
+    // 2. Visible text emails (excluding scripts/styles/svgs)
+    const visibleContent = doc.body?.cloneNode(true);
+    visibleContent?.querySelectorAll("script, style, noscript, svg").forEach((node) => node.remove());
+    const emailMatches = (visibleContent?.textContent || "").match(
+      /(?<![a-z0-9._%+-])[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}(?![a-z0-9.-])/gi
+    ) || [];
+    emailMatches.forEach((email) => {
+      const normalized = email.toLowerCase();
+      if (isValidEmail(normalized)) emailsSet.add(normalized);
+    });
+
+    // 3. Public social profiles (excluding generic share buttons)
+    const socialHosts = [
+      "facebook.com",
+      "instagram.com",
+      "linkedin.com",
+      "youtube.com",
+      "tiktok.com",
+      "x.com",
+      "twitter.com",
+      "wa.me",
+      "t.me"
+    ];
+    const sharePathPattern = /\/(sharer|share|intent\/|shareArticle|dialog\/share|pin\/create)/i;
+
+    doc.querySelectorAll("a[href]").forEach((link) => {
+      try {
+        const href = link.getAttribute("href") || "";
+        const socialUrl = new URL(href, baseUrl);
+        const hostname = socialUrl.hostname.toLowerCase();
+        if (
+          ["http:", "https:"].includes(socialUrl.protocol) &&
+          socialHosts.some((host) => hostname === host || hostname.endsWith(`.${host}`)) &&
+          !sharePathPattern.test(socialUrl.pathname) &&
+          socialUrl.pathname.length > 1
+        ) {
+          socialUrl.hash = "";
+          socialsSet.add(socialUrl.href);
+        }
+      } catch {
+        // Ignore malformed links
+      }
+    });
+  }
+
+  function findSameOriginContactPages(doc, baseUrl, expectedHost) {
+    const contactPattern =
+      /(\/(contact|contact-us|contacts|about|about-us|contatti|chi-siamo|kontakt|impressum|contacto|a-propos|nous-contacter|تماس|درباره)([/?#]|$))|\b(contact us|get in touch|about us|contatti|impressum|kontakt)\b/i;
+    const candidates = new Set();
+
+    doc.querySelectorAll("a[href]").forEach((link) => {
+      try {
+        const href = link.getAttribute("href") || "";
+        if (!href || href.startsWith("#") || href.startsWith("mailto:") || href.startsWith("tel:")) {
+          return;
+        }
+        const resolved = new URL(href, baseUrl);
+        if (
+          resolved.hostname.toLowerCase() !== expectedHost ||
+          !["http:", "https:"].includes(resolved.protocol) ||
+          resolved.pathname === baseUrl.pathname
+        ) {
+          return;
+        }
+        if (/\.(pdf|jpg|jpeg|png|gif|svg|webp|zip|mp4|css|js)$/i.test(resolved.pathname)) {
+          return;
+        }
+        const linkText = (link.textContent || "").trim();
+        if (contactPattern.test(resolved.pathname) || contactPattern.test(linkText)) {
+          resolved.hash = "";
+          candidates.add(resolved.href);
+        }
+      } catch {
+        // Ignore invalid URLs
+      }
+    });
+
+    // Prioritize Contact pages before About pages, capped at 2 follow-up fetches
+    return [...candidates]
+      .sort((a, b) => {
+        const aIsContact = /contact|contatti|kontakt|impressum|تماس/i.test(a) ? 0 : 1;
+        const bIsContact = /contact|contatti|kontakt|impressum|تماس/i.test(b) ? 0 : 1;
+        return aIsContact - bIsContact;
+      })
+      .slice(0, 2);
+  }
+
+  async function fetchWebsiteDetails(url, expectedHost) {
+    const { doc, finalUrl } = await fetchHtmlDocument(url, expectedHost);
+
+    const description =
+      doc.querySelector('meta[name="description" i]')?.content ||
+      doc.querySelector('meta[property="og:description" i]')?.content ||
+      "";
+
+    const emails = new Set();
+    const socialLinks = new Set();
+    extractContactsFromDocument(doc, finalUrl, emails, socialLinks);
+
+    // Follow up to 2 same-origin Contact/About pages if no email was found on the homepage
+    if (emails.size === 0 || socialLinks.size === 0) {
+      const subPages = findSameOriginContactPages(doc, finalUrl, expectedHost);
+      for (const subUrl of subPages) {
+        try {
+          const subRes = await fetchHtmlDocument(subUrl, expectedHost);
+          extractContactsFromDocument(subRes.doc, subRes.finalUrl, emails, socialLinks);
+          if (emails.size > 0 && socialLinks.size > 0) break;
+        } catch {
+          // Best-effort sub-page scan; keep homepage results intact
+        }
+      }
+    }
+
+    return {
+      pageTitle: (doc.title || "").trim().slice(0, 250),
+      metaDescription: description.trim().slice(0, 1000),
+      emails: [...emails].slice(0, 10),
+      socialLinks: [...socialLinks].slice(0, 10)
+    };
   }
 
   async function readHtmlResponse(response, maxBytes) {
@@ -617,6 +661,14 @@ document.addEventListener("DOMContentLoaded", async () => {
     return new TextDecoder().decode(bytes);
   }
 
+  function safeDecodeURIComponent(value) {
+    try {
+      return decodeURIComponent(value);
+    } catch {
+      return value;
+    }
+  }
+
   function getPublicWebsite(value) {
     try {
       const url = new URL(value);
@@ -643,11 +695,26 @@ document.addEventListener("DOMContentLoaded", async () => {
   }
 
   function isValidEmail(email) {
-    return email.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
+    if (!email || email.length > 254) return false;
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) return false;
+    if (/\.(png|jpe?g|gif|svg|webp|ico|css|js|woff2?)$/i.test(email)) return false;
+    const domain = email.split("@")[1] || "";
+    if (/(^|\.)(example\.com|example\.org|sentry\.io|wixpress\.com|yourdomain\.com|domain\.com)$/i.test(domain)) {
+      return false;
+    }
+    return true;
+  }
+
+  function setEnrichButtonText(label) {
+    if (btnEnrichLabel) {
+      btnEnrichLabel.textContent = label;
+    } else {
+      btnEnrichWebsites.textContent = label;
+    }
   }
 
   function showEnrichmentMessage(message) {
-    btnEnrichWebsites.textContent = message;
+    setEnrichButtonText(message);
     clearTimeout(enrichmentMessageTimer);
     enrichmentMessageTimer = setTimeout(() => updateUI(latestStore), 3500);
   }
@@ -704,7 +771,6 @@ document.addEventListener("DOMContentLoaded", async () => {
 
     statusBadge.textContent = state;
     statusBadge.className = `badge badge-${state.toLowerCase()}`;
-    syncStatusBadgeVisibility();
 
     if (state === "RUNNING") {
       btnStart.disabled = true;
@@ -736,14 +802,15 @@ document.addEventListener("DOMContentLoaded", async () => {
     metricDiscovered.textContent = stats.totalFound || 0;
     metricProcessed.textContent = stats.totalProcessed || 0;
     metricSaved.textContent = leads.length;
-    liveCounter.textContent = `${leads.length} Leads`;
-    if (homeMapsCount) {
-      homeMapsCount.textContent = `${leads.length} saved`;
-    }
+    liveCounter.textContent = `${leads.length} lead${leads.length === 1 ? "" : "s"}`;
+
     btnExportCsv.disabled = leads.length === 0;
     btnExportXlsx.disabled = leads.length === 0;
     btnDeduplicate.disabled = leads.length === 0;
+    btnClear.disabled = leads.length === 0;
+    if (leads.length === 0) resetClearConfirm();
     btnSyncCloud.disabled = isSyncingCloud || leads.length === 0;
+
     const hasCloudConfig = Boolean(store.cloudConfig?.apiBaseUrl && store.cloudConfig?.syncToken);
     btnCloudSettings.dataset.connected = String(hasCloudConfig);
     cloudToggleLabel.textContent = hasCloudConfig ? "Cloud On" : "Cloud";
@@ -753,11 +820,7 @@ document.addEventListener("DOMContentLoaded", async () => {
         : "Connect & Sync to Cloud";
     }
     updateCloudPanelState(store.cloudConfig, store.defaultCloudApiUrl);
-    window.dispatchEvent(
-      new CustomEvent("maplead:cloud-changed", {
-        detail: getCloudState()
-      })
-    );
+
     const pendingWebsiteCount = new Set(
       leads
         .map((lead) => getPublicWebsite(lead.website))
@@ -766,18 +829,21 @@ document.addEventListener("DOMContentLoaded", async () => {
     ).size;
     btnEnrichWebsites.disabled = isEnrichingWebsites || pendingWebsiteCount === 0;
     if (!isEnrichingWebsites) {
-      btnEnrichWebsites.textContent = pendingWebsiteCount === 0 && leads.length ? "Enriched" : "Enrich";
+      setEnrichButtonText(pendingWebsiteCount === 0 && leads.length ? "Enriched" : "Enrich Sites");
     }
 
     renderTable(leads, websiteEnrichment);
   }
+
+  /* ==========================================================================
+     Cloud Account & Batch Sync
+     ========================================================================== */
 
   function hydrateCloudConfigInputs(config = {}, defaultCloudApiUrl = "") {
     const resolvedUrl = config?.apiBaseUrl || defaultCloudApiUrl || "";
     if (resolvedUrl) cloudApiUrlInput.value = resolvedUrl;
     if (config?.syncToken) cloudSyncTokenInput.value = config.syncToken;
     if (config?.campaignName !== undefined) cloudCampaignNameInput.value = config.campaignName || "";
-    // Expand Server URL details automatically only if no default URL is baked in
     cloudAdvancedDetails.open = !resolvedUrl;
   }
 
@@ -833,11 +899,9 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   async function ensureCloudPermission(originPattern) {
     try {
-      const hasPerm = await chrome.permissions.contains({ origins: [originPattern] });
-      if (hasPerm) return true;
       return await chrome.permissions.request({ origins: [originPattern] });
     } catch (error) {
-      console.error("[Extractor] Cloud host permission failed:", error);
+      console.error("[MapLead] Cloud host permission failed:", error);
       return false;
     }
   }
@@ -955,7 +1019,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     latestStore.cloudConfig = cloudConfig;
     latestStore.defaultCloudApiUrl = parsed.baseUrl;
     updateUI(latestStore);
-    setCloudConfigFeedback("Connected! You can now sync leads to your cloud account.");
+    setCloudConfigFeedback("Connected! You can now sync saved listings to your cloud workspace.");
   }
 
   async function syncLeadsToCloud() {
@@ -965,7 +1029,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       await chrome.storage.local.get(["leads", "keywords", "websiteEnrichment", "cloudConfig"]);
 
     if (leads.length === 0) {
-      setCloudSyncFeedback("No leads extracted yet to sync.", true);
+      setCloudSyncFeedback("No saved listings yet to sync.", true);
       return;
     }
 
@@ -979,21 +1043,21 @@ document.addEventListener("DOMContentLoaded", async () => {
 
     const granted = await ensureCloudPermission(parsed.originPattern);
     if (!granted) {
-      setCloudSyncFeedback("Permission required to send leads to your Cloud App.", true);
+      setCloudSyncFeedback("Permission required to send listings to your Cloud workspace.", true);
       return;
     }
 
     isSyncingCloud = true;
     btnSyncCloud.disabled = true;
     btnSyncCloudLabel.textContent = "Syncing…";
-    setCloudSyncFeedback(`Uploading ${leads.length} lead${leads.length === 1 ? "" : "s"} to MapLead Cloud…`);
+    setCloudSyncFeedback(`Uploading ${leads.length} listing${leads.length === 1 ? "" : "s"} to MapLead Cloud…`);
 
     const endpoint = `${parsed.baseUrl}/api/extension/sync`;
-    const manifestVersion = chrome.runtime?.getManifest?.()?.version || "1.0.0";
+    const manifestVersion = chrome.runtime?.getManifest?.()?.version || "1.3.0";
     const campaignName =
       (cloudConfig.campaignName || "").trim() ||
       (keywords[0] || "").trim() ||
-      "Google Maps Extraction";
+      "Local Business Collection";
 
     const BATCH_SIZE = 150;
     let totalInserted = 0;
@@ -1035,26 +1099,68 @@ document.addEventListener("DOMContentLoaded", async () => {
       }
 
       setCloudSyncFeedback(
-        `Synced ${totalReceived} leads · ${totalInserted} new · ${totalUpdated} updated`
+        `Synced ${totalReceived} listings · ${totalInserted} new · ${totalUpdated} updated`
       );
     } catch (error) {
-      console.error("[Extractor] Cloud sync failed:", error);
-      setCloudSyncFeedback(error.message || "Could not reach Cloud App.", true);
+      console.error("[MapLead] Cloud sync failed:", error);
+      setCloudSyncFeedback(error.message || "Could not reach MapLead Cloud.", true);
     } finally {
       isSyncingCloud = false;
       updateUI(latestStore);
     }
   }
 
+  /* ==========================================================================
+     Safe Live Table Rendering & Export Helpers
+     ========================================================================== */
+
+  function createEmptyTableRow() {
+    const tr = document.createElement("tr");
+    tr.className = "empty-row";
+    const td = document.createElement("td");
+    td.colSpan = 4;
+
+    const wrap = document.createElement("div");
+    wrap.className = "empty-state";
+
+    const svgNS = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(svgNS, "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("stroke", "currentColor");
+    svg.setAttribute("stroke-width", "1.5");
+    svg.setAttribute("aria-hidden", "true");
+
+    const path = document.createElementNS(svgNS, "path");
+    path.setAttribute("d", "M20 10c0 5-8 12-8 12S4 15 4 10a8 8 0 1 1 16 0Z");
+    const circle = document.createElementNS(svgNS, "circle");
+    circle.setAttribute("cx", "12");
+    circle.setAttribute("cy", "10");
+    circle.setAttribute("r", "2.5");
+    svg.appendChild(path);
+    svg.appendChild(circle);
+
+    const strong = document.createElement("strong");
+    strong.textContent = "No business listings yet";
+    const span = document.createElement("span");
+    span.textContent = "Enter one or more search queries above and click Start Collection.";
+
+    wrap.appendChild(svg);
+    wrap.appendChild(strong);
+    wrap.appendChild(span);
+    td.appendChild(wrap);
+    tr.appendChild(td);
+    return tr;
+  }
+
   function renderTable(leads, websiteEnrichment = {}) {
-    leadsTableBody.innerHTML = "";
+    leadsTableBody.textContent = "";
     if (!leads || leads.length === 0) {
-      leadsTableBody.innerHTML =
-        '<tr class="empty-row"><td colspan="4"><div class="empty-state"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M20 10c0 5-8 12-8 12S4 15 4 10a8 8 0 1 1 16 0Z"></path><circle cx="12" cy="10" r="2.5"></circle></svg><strong>Your leads will appear here</strong><span>Add search terms above and start an extraction.</span></div></td></tr>';
+      leadsTableBody.appendChild(createEmptyTableRow());
       return;
     }
 
-    const recent = [...leads].reverse().slice(0, 50);
+    const recent = [...leads].reverse().slice(0, 60);
     recent.forEach((lead) => {
       const row = document.createElement("tr");
 
@@ -1065,24 +1171,47 @@ document.addEventListener("DOMContentLoaded", async () => {
       nameTd.appendChild(nameLabel);
       nameTd.title = lead.name || "";
 
-      const emails = getEnrichmentForLead(lead, websiteEnrichment).emails || [];
-      if (emails.length > 0) {
-        const emailLabel = document.createElement("span");
-        emailLabel.className = "lead-email";
-        emailLabel.textContent = emails[0];
-        emailLabel.title = emails.join("; ");
-        nameTd.appendChild(emailLabel);
+      const enriched = getEnrichmentForLead(lead, websiteEnrichment);
+      const emails = enriched.emails || [];
+      const socials = enriched.socialLinks || [];
+      if (emails.length > 0 || socials.length > 0) {
+        const metaRow = document.createElement("div");
+        metaRow.className = "lead-contact-meta";
+        if (emails.length > 0) {
+          const emailLabel = document.createElement("span");
+          emailLabel.className = "lead-email";
+          emailLabel.textContent = emails[0];
+          emailLabel.title = emails.join("; ");
+          metaRow.appendChild(emailLabel);
+        }
+        if (socials.length > 0) {
+          if (emails.length > 0) {
+            const sep = document.createElement("span");
+            sep.textContent = "·";
+            sep.setAttribute("aria-hidden", "true");
+            metaRow.appendChild(sep);
+          }
+          const socialLabel = document.createElement("span");
+          socialLabel.className = "lead-socials-count";
+          socialLabel.textContent = `${socials.length} social${socials.length === 1 ? "" : "s"}`;
+          socialLabel.title = socials.join("\n");
+          metaRow.appendChild(socialLabel);
+        }
+        nameTd.appendChild(metaRow);
       }
 
       const phoneTd = document.createElement("td");
       phoneTd.textContent = lead.phone || "—";
 
       const webTd = document.createElement("td");
-      if (lead.website) {
+      const safeSite = getPublicWebsite(lead.website);
+      if (safeSite) {
         const a = document.createElement("a");
-        a.href = lead.website;
+        a.href = safeSite.url;
         a.target = "_blank";
-        a.textContent = lead.website.replace(/^https?:\/\/(www\.)?/, "");
+        a.rel = "noopener noreferrer";
+        a.textContent = safeSite.host.replace(/^www\./, "");
+        a.title = safeSite.url;
         webTd.appendChild(a);
       } else {
         webTd.textContent = "—";
@@ -1105,7 +1234,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       "Business Name", "Category", "Phone Number", "Website", "Address",
       "City", "Country", "Rating", "Reviews Count", "Opening Hours",
       "Description", "Website Page Title", "Website Description", "Public Emails",
-      "Social Profiles", "Website Checked At", "Google Maps URL", "Keyword", "Scraped At"
+      "Social Profiles", "Website Checked At", "Maps Listing URL", "Search Query", "Collected At"
     ];
 
     const rows = data.map((d) => [
@@ -1131,7 +1260,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     ]);
 
     const csvContent = "\uFEFF" + [headers.join(","), ...rows.map((r) => r.join(","))].join("\r\n");
-    downloadBlob(csvContent, "google_maps_leads.csv", "text/csv;charset=utf-8;");
+    downloadBlob(csvContent, "maplead_business_listings.csv", "text/csv;charset=utf-8;");
   }
 
   function escapeCsvField(val) {
@@ -1142,7 +1271,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   function exportToExcel(data) {
     if (typeof XLSX === "undefined") {
-      alert("SheetJS library not detected. Please verify lib/xlsx.full.min.js exists.");
+      setCloudSyncFeedback("Excel export library could not be loaded.", true);
       return;
     }
 
@@ -1163,15 +1292,15 @@ document.addEventListener("DOMContentLoaded", async () => {
       "Public Emails": d.publicEmails,
       "Social Profiles": d.socialProfiles,
       "Website Checked At": d.websiteCheckedAt,
-      "Google Maps URL": d.mapsUrl,
-      "Keyword": d.keyword,
-      "Scraped At": d.scrapedAt
+      "Maps Listing URL": d.mapsUrl,
+      "Search Query": d.keyword,
+      "Collected At": d.scrapedAt
     }));
 
     const worksheet = XLSX.utils.json_to_sheet(formattedData);
     const workbook = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(workbook, worksheet, "Leads");
-    XLSX.writeFile(workbook, "google_maps_leads.xlsx");
+    XLSX.utils.book_append_sheet(workbook, worksheet, "Listings");
+    XLSX.writeFile(workbook, "maplead_business_listings.xlsx");
   }
 
   function downloadBlob(content, filename, mimeType) {
@@ -1185,128 +1314,4 @@ document.addEventListener("DOMContentLoaded", async () => {
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
   }
-
-  function getCloudState() {
-    const config = latestStore.cloudConfig || {};
-    return {
-      connected: Boolean(config.apiBaseUrl && config.syncToken),
-      apiBaseUrl: config.apiBaseUrl || "",
-      syncToken: config.syncToken || "",
-      campaignName: config.campaignName || "",
-      defaultCloudApiUrl: latestStore.defaultCloudApiUrl || ""
-    };
-  }
-
-  function exportMatrixToCsv(headers, rows, filename) {
-    const safeHeaders = headers.map((h) => escapeCsvField(h)).join(",");
-    const safeRows = rows.map((row) => row.map((cell) => escapeCsvField(cell)).join(","));
-    const csvContent = "\uFEFF" + [safeHeaders, ...safeRows].join("\r\n");
-    downloadBlob(csvContent, filename, "text/csv;charset=utf-8;");
-  }
-
-  function exportObjectsToExcel(objects, sheetName, filename) {
-    if (typeof XLSX === "undefined") {
-      alert("SheetJS library not detected. Please verify lib/xlsx.full.min.js exists.");
-      return false;
-    }
-    const worksheet = XLSX.utils.json_to_sheet(objects);
-    const workbook = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(workbook, worksheet, sheetName.slice(0, 31) || "Export");
-    XLSX.writeFile(workbook, filename);
-    return true;
-  }
-
-  async function syncLeadsToCloudBatch({
-    leads,
-    websiteEnrichment = {},
-    defaultCampaignName = "Web Extraction",
-    keywords = [],
-    onProgress
-  }) {
-    const { cloudConfig = {} } = await chrome.storage.local.get("cloudConfig");
-    const parsed = normalizeCloudUrl(cloudConfig.apiBaseUrl);
-
-    if (!parsed || !cloudConfig.syncToken) {
-      cloudSettingsPanel.hidden = false;
-      updateCloudPanelState(cloudConfig, latestStore.defaultCloudApiUrl);
-      await handleCloudWebConnect();
-      return { needsAuth: true };
-    }
-
-    const granted = await ensureCloudPermission(parsed.originPattern);
-    if (!granted) {
-      throw new Error("Permission required to send data to your Cloud App.");
-    }
-
-    const endpoint = `${parsed.baseUrl}/api/extension/sync`;
-    const manifestVersion = chrome.runtime?.getManifest?.()?.version || "1.1.0";
-    const campaignName = (cloudConfig.campaignName || "").trim() || defaultCampaignName;
-
-    const BATCH_SIZE = 150;
-    let totalInserted = 0;
-    let totalUpdated = 0;
-    let totalReceived = 0;
-
-    for (let i = 0; i < leads.length; i += BATCH_SIZE) {
-      const chunk = leads.slice(i, i + BATCH_SIZE);
-      const batchNum = Math.floor(i / BATCH_SIZE) + 1;
-      const totalBatches = Math.ceil(leads.length / BATCH_SIZE);
-      if (typeof onProgress === "function") {
-        onProgress({ batchNum, totalBatches, chunkLength: chunk.length });
-      }
-
-      const response = await fetch(endpoint, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${cloudConfig.syncToken}`
-        },
-        body: JSON.stringify({
-          campaign_name: campaignName,
-          keywords,
-          extension_version: manifestVersion,
-          leads: chunk,
-          websiteEnrichment
-        })
-      });
-
-      const payload = await response.json().catch(() => ({}));
-      if (!response.ok) {
-        throw new Error(payload.error || `Cloud sync failed (HTTP ${response.status})`);
-      }
-
-      totalReceived += payload.receivedCount || chunk.length;
-      totalInserted += payload.insertedCount || 0;
-      totalUpdated += payload.updatedCount || 0;
-    }
-
-    return {
-      needsAuth: false,
-      totalReceived,
-      totalInserted,
-      totalUpdated
-    };
-  }
-
-  window.MapLeadHost = {
-    openToolView,
-    getCloudState,
-    openCloudConnect: async () => {
-      cloudSettingsPanel.hidden = false;
-      updateCloudPanelState(latestStore.cloudConfig, latestStore.defaultCloudApiUrl);
-      await handleCloudWebConnect();
-    },
-    ensureCloudPermission,
-    normalizeCloudUrl,
-    getPublicWebsite,
-    isValidEmail,
-    readHtmlResponse,
-    escapeCsvField,
-    downloadBlob,
-    exportMatrixToCsv,
-    exportObjectsToExcel,
-    syncLeadsToCloudBatch
-  };
-
-  window.dispatchEvent(new CustomEvent("maplead:host-ready"));
 });
