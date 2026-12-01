@@ -1028,14 +1028,49 @@
     const btnDetectLabel = document.getElementById("btnListDetectLabel");
     const btnSwitch = document.getElementById("btnListSwitch");
     const candidateIndexEl = document.getElementById("listCandidateIndex");
-    const btnNextPage = document.getElementById("btnListNextPage");
 
+    // Load More drawer elements
+    const listLoadDrawer = document.getElementById("listLoadDrawer");
+    const listLoadSummaryMeta = document.getElementById("listLoadSummaryMeta");
+    const btnLoadModeScroll = document.getElementById("btnLoadModeScroll");
+    const btnLoadModePagination = document.getElementById("btnLoadModePagination");
+    const btnLoadModeButton = document.getElementById("btnLoadModeButton");
+    const listLoadModeDesc = document.getElementById("listLoadModeDesc");
+    const listLoadMaxSteps = document.getElementById("listLoadMaxSteps");
+    const btnListPickLoadBtn = document.getElementById("btnListPickLoadBtn");
+    const listPickedBtnInfo = document.getElementById("listPickedBtnInfo");
+    const btnListLoadStart = document.getElementById("btnListLoadStart");
+    const btnListLoadStartLabel = document.getElementById("btnListLoadStartLabel");
+    const btnListLoadStop = document.getElementById("btnListLoadStop");
+
+    // Detail Pages Field Mapper drawer elements
+    const listDetailDrawer = document.getElementById("listDetailDrawer");
+    const listDetailSummaryMeta = document.getElementById("listDetailSummaryMeta");
+    const btnDetailOpenSample = document.getElementById("btnDetailOpenSample");
+    const btnDetailPickField = document.getElementById("btnDetailPickField");
+    const btnDetailPickFieldLabel = document.getElementById("btnDetailPickFieldLabel");
+    const detailPickerHint = document.getElementById("detailPickerHint");
+    const detailFieldsList = document.getElementById("detailFieldsList");
+    const detailMaxPages = document.getElementById("detailMaxPages");
+    const btnDetailClearFields = document.getElementById("btnDetailClearFields");
+    const btnDetailScrape = document.getElementById("btnDetailScrape");
+    const btnDetailScrapeLabel = document.getElementById("btnDetailScrapeLabel");
+    const btnDetailStop = document.getElementById("btnDetailStop");
+
+    // Dashboard & Preview
     const pageSourceEl = document.getElementById("listPageSource");
     const metricFoundEl = document.getElementById("listMetricFound");
     const metricRowsEl = document.getElementById("listMetricRows");
     const metricColsEl = document.getElementById("listMetricCols");
     const counterEl = document.getElementById("listCounter");
     const paginationHintEl = document.getElementById("listPaginationHint");
+
+    const progressBox = document.getElementById("listProgress");
+    const progressStage = document.getElementById("listProgressStage");
+    const progressCount = document.getElementById("listProgressCount");
+    const progressFill = document.getElementById("listProgressFill");
+    const progressTarget = document.getElementById("listProgressTarget");
+    const progressDetail = document.getElementById("listProgressDetail");
 
     const tableHead = document.getElementById("listTableHead");
     const tableBody = document.getElementById("listTableBody");
@@ -1047,9 +1082,34 @@
     const btnExportXlsx = document.getElementById("btnListExportXlsx");
     const btnClear = document.getElementById("btnListClear");
 
+    const LOAD_MODES = {
+      scroll: {
+        label: "Auto-Scroll",
+        startLabel: "Start Auto-Scroll",
+        desc: "Scrolls down automatically to capture infinite-scroll lists."
+      },
+      pagination: {
+        label: "Pagination",
+        startLabel: "Start Pagination",
+        desc: "Clicks the Next button or link automatically across multiple pages."
+      },
+      load_more: {
+        label: "Load More",
+        startLabel: "Start Load More",
+        desc: "Clicks the in-page 'Load More' button repeatedly to expand items."
+      }
+    };
+
     let isBusy = false;
+    let isLoadingMore = false;
+    let stopLoadMoreRequested = false;
+    let isScrapingDetails = false;
+    let stopDetailRequested = false;
     let isSyncing = false;
+    let pickerState = { active: false, purpose: null, tabId: null };
     let activeTabId = null;
+    let progressHideTimer;
+
     let state = {
       sourceUrl: "",
       sourceTitle: "",
@@ -1057,9 +1117,14 @@
       candidateIndex: 0,
       candidateSignature: "",
       hasNextPage: false,
+      hasLoadMoreBtn: false,
       pagesCaptured: 0,
+      loadMode: "scroll",
+      customLoadBtnSelector: "",
+      customLoadBtnLabel: "",
       headers: [],
-      rows: []
+      rows: [],
+      detailFields: []
     };
 
     function setCloudFeedback(message, isError = false) {
@@ -1068,8 +1133,90 @@
       cloudStatus.textContent = message;
     }
 
+    function updateListProgress({ stage, target, detail, completed, total, failed = false, active = false }) {
+      clearTimeout(progressHideTimer);
+      progressBox.hidden = false;
+      progressBox.dataset.failed = String(failed);
+      progressStage.textContent = stage;
+      progressCount.textContent = `${active ? Math.min(total, completed + 1) : completed}/${total}`;
+      progressTarget.textContent = target || "—";
+      progressTarget.title = target || "";
+      progressDetail.textContent = detail || "—";
+      const pct = total ? Math.round(((completed + (active ? 0.35 : 0)) / total) * 100) : 0;
+      progressFill.style.width = `${Math.min(100, Math.max(0, pct))}%`;
+    }
+
+    function hideListProgressSoon() {
+      clearTimeout(progressHideTimer);
+      progressHideTimer = setTimeout(() => {
+        progressBox.hidden = true;
+      }, 6500);
+    }
+
     async function persistState() {
       await chrome.storage.local.set({ webListResults: state });
+    }
+
+    function getRowLinkUrl(row) {
+      if (!Array.isArray(row)) return "";
+      const linkColIdx = state.headers.findIndex((h) => /^link$/i.test(String(h || "").trim()));
+      if (linkColIdx >= 0 && isSafeHttpUrl(row[linkColIdx])) {
+        return row[linkColIdx];
+      }
+      for (const cell of row) {
+        if (isSafeHttpUrl(cell)) return cell;
+      }
+      return "";
+    }
+
+    function getRowsWithLinks() {
+      const linked = [];
+      state.rows.forEach((row, index) => {
+        const url = getRowLinkUrl(row);
+        if (url) linked.push({ rowIndex: index, url });
+      });
+      return linked;
+    }
+
+    function mergeNewRows(incomingHeaders, incomingRows) {
+      if (!Array.isArray(incomingRows) || incomingRows.length === 0) return 0;
+
+      // Preserve any existing custom detail-page columns at the right end of state.headers
+      const incomingCols = Math.max(
+        (incomingHeaders || []).length,
+        ...incomingRows.map((r) => (Array.isArray(r) ? r.length : 0))
+      );
+
+      if (state.headers.length === 0) {
+        state.headers = Array.from(
+          { length: incomingCols },
+          (_, i) => (incomingHeaders && incomingHeaders[i]) || `Column ${i + 1}`
+        );
+      } else {
+        while (state.headers.length < incomingCols) {
+          const idx = state.headers.length;
+          state.headers.push((incomingHeaders && incomingHeaders[idx]) || `Column ${idx + 1}`);
+        }
+      }
+
+      const compareWidth = Math.min(incomingCols, state.headers.length);
+      const existingKeys = new Set(
+        state.rows.map((r) => r.slice(0, compareWidth).join("|").toLowerCase())
+      );
+
+      let added = 0;
+      incomingRows.forEach((rawRow) => {
+        const key = rawRow.slice(0, compareWidth).join("|").toLowerCase();
+        if (!existingKeys.has(key)) {
+          existingKeys.add(key);
+          const padded = Array.from({ length: state.headers.length }, (_, i) =>
+            i < rawRow.length ? rawRow[i] || "" : ""
+          );
+          state.rows.push(padded);
+          added++;
+        }
+      });
+      return added;
     }
 
     async function clearPageHighlight(tabId) {
@@ -1087,13 +1234,119 @@
           }
         });
       } catch {
-        // Tab may have been closed or navigated to restricted page
+        // Tab may have been closed or navigated
       }
+    }
+
+    async function stopVisualPicker() {
+      if (!pickerState.active) return;
+      const targetTabId = pickerState.tabId;
+      pickerState = { active: false, purpose: null, tabId: null };
+      if (targetTabId) {
+        try {
+          await chrome.scripting.executeScript({
+            target: { tabId: targetTabId },
+            func: () => {
+              if (window.__MAPLEAD_PICKER_CLEANUP__) {
+                window.__MAPLEAD_PICKER_CLEANUP__();
+              }
+            }
+          });
+        } catch {
+          // Ignore if tab closed
+        }
+      }
+      render();
+    }
+
+    function setLoadMode(nextMode) {
+      state.loadMode = LOAD_MODES[nextMode] ? nextMode : "scroll";
+      render();
+      persistState();
+    }
+
+    function renderDetailFields() {
+      const fields = state.detailFields || [];
+      detailFieldsList.textContent = "";
+      detailFieldsList.hidden = fields.length === 0;
+      btnDetailClearFields.hidden = fields.length === 0;
+
+      fields.forEach((field, idx) => {
+        const row = document.createElement("div");
+        row.className = "detail-field-row";
+
+        const meta = document.createElement("div");
+        meta.className = "detail-field-meta";
+
+        const nameInput = document.createElement("input");
+        nameInput.type = "text";
+        nameInput.className = "detail-field-name";
+        nameInput.value = field.name || `Field ${idx + 1}`;
+        nameInput.placeholder = "Column name";
+        nameInput.addEventListener("change", () => {
+          state.detailFields[idx].name = nameInput.value.trim() || `Field ${idx + 1}`;
+          persistState();
+        });
+
+        const preview = document.createElement("span");
+        preview.className = "detail-field-preview";
+        const previewVal =
+          field.extractType === "href"
+            ? field.sampleHref || field.selector
+            : field.extractType === "src"
+              ? field.sampleSrc || field.selector
+              : field.sampleText || field.selector;
+        preview.textContent = previewVal || field.selector;
+        preview.title = `${field.selector}${field.labelHint ? ` (Label: ${field.labelHint})` : ""}`;
+
+        meta.appendChild(nameInput);
+        meta.appendChild(preview);
+
+        const typeSelect = document.createElement("select");
+        typeSelect.className = "detail-field-type";
+        typeSelect.title = "Value type to extract";
+        [
+          ["text", "Text"],
+          ["href", "URL"],
+          ["src", "Image"]
+        ].forEach(([val, label]) => {
+          const opt = document.createElement("option");
+          opt.value = val;
+          opt.textContent = label;
+          if ((field.extractType || "text") === val) opt.selected = true;
+          typeSelect.appendChild(opt);
+        });
+        typeSelect.addEventListener("change", () => {
+          state.detailFields[idx].extractType = typeSelect.value;
+          persistState();
+          renderDetailFields();
+        });
+
+        const removeBtn = document.createElement("button");
+        removeBtn.type = "button";
+        removeBtn.className = "detail-field-remove";
+        removeBtn.title = "Remove field";
+        removeBtn.setAttribute("aria-label", "Remove field");
+        removeBtn.textContent = "×";
+        removeBtn.addEventListener("click", () => {
+          state.detailFields.splice(idx, 1);
+          persistState();
+          render();
+        });
+
+        row.appendChild(meta);
+        row.appendChild(typeSelect);
+        row.appendChild(removeBtn);
+        detailFieldsList.appendChild(row);
+      });
     }
 
     function render() {
       const rowCount = state.rows.length;
       const colCount = state.headers.length;
+      const linkedRows = getRowsWithLinks();
+      const modeMeta = LOAD_MODES[state.loadMode] || LOAD_MODES.scroll;
+      const anyRunning = isBusy || isLoadingMore || isScrapingDetails;
 
       pageSourceEl.textContent = state.sourceUrl
         ? formatDisplayUrl(state.sourceUrl)
@@ -1111,20 +1364,78 @@
 
       paginationHintEl.textContent =
         state.pagesCaptured > 1
-          ? `${state.pagesCaptured} pages`
+          ? `${state.pagesCaptured} batches`
           : state.hasNextPage
-            ? "Next page ready"
-            : "";
+            ? "Next page found"
+            : state.hasLoadMoreBtn
+              ? "Load More found"
+              : "";
 
       if (homeListsCount) {
         homeListsCount.textContent = `${rowCount} row${rowCount === 1 ? "" : "s"}`;
       }
 
-      btnSwitch.disabled = isBusy || state.candidateCount <= 1;
-      btnNextPage.disabled = isBusy || !state.hasNextPage || rowCount === 0;
+      // Load More Mode UI
+      btnLoadModeScroll.classList.toggle("is-active", state.loadMode === "scroll");
+      btnLoadModePagination.classList.toggle("is-active", state.loadMode === "pagination");
+      btnLoadModeButton.classList.toggle("is-active", state.loadMode === "load_more");
+      btnLoadModeScroll.setAttribute("aria-selected", String(state.loadMode === "scroll"));
+      btnLoadModePagination.setAttribute("aria-selected", String(state.loadMode === "pagination"));
+      btnLoadModeButton.setAttribute("aria-selected", String(state.loadMode === "load_more"));
+      listLoadSummaryMeta.textContent = modeMeta.label;
+      listLoadModeDesc.textContent = modeMeta.desc;
+
+      const needsButtonPicker = state.loadMode === "pagination" || state.loadMode === "load_more";
+      btnListPickLoadBtn.hidden = !needsButtonPicker;
+      btnListPickLoadBtn.disabled = anyRunning;
+      const isPickingLoadBtn = pickerState.active && pickerState.purpose === "load_button";
+      btnListPickLoadBtn.textContent = isPickingLoadBtn ? "Cancel Pick" : "Pick Button";
+
+      if (isPickingLoadBtn) {
+        listPickedBtnInfo.hidden = false;
+        listPickedBtnInfo.textContent = "Click the Next or Load More button on the page. Press Esc to cancel.";
+      } else if (needsButtonPicker && state.customLoadBtnSelector) {
+        listPickedBtnInfo.hidden = false;
+        listPickedBtnInfo.textContent = `Button mapped: ${state.customLoadBtnLabel || state.customLoadBtnSelector}`;
+      } else {
+        listPickedBtnInfo.hidden = true;
+      }
+
+      btnListLoadStart.disabled = anyRunning || rowCount === 0;
+      btnListLoadStart.hidden = isLoadingMore;
+      btnListLoadStop.hidden = !isLoadingMore;
+      if (!isLoadingMore) {
+        btnListLoadStartLabel.textContent = modeMeta.startLabel;
+      }
+
+      // Detail Pages UI
+      const fieldCount = (state.detailFields || []).length;
+      listDetailSummaryMeta.textContent =
+        fieldCount > 0
+          ? `${fieldCount} field${fieldCount === 1 ? "" : "s"} · ${linkedRows.length} links`
+          : `${linkedRows.length} link${linkedRows.length === 1 ? "" : "s"}`;
+      btnDetailOpenSample.disabled = anyRunning || linkedRows.length === 0;
+      btnDetailPickField.disabled = anyRunning;
+      const isPickingDetailField = pickerState.active && pickerState.purpose === "detail_field";
+      btnDetailPickFieldLabel.textContent = isPickingDetailField ? "Cancel Picking" : "Pick Field on Page";
+      detailPickerHint.hidden = !isPickingDetailField;
+
+      btnDetailScrape.disabled = anyRunning || linkedRows.length === 0 || fieldCount === 0;
+      btnDetailScrape.hidden = isScrapingDetails;
+      btnDetailStop.hidden = !isScrapingDetails;
+      if (!isScrapingDetails) {
+        btnDetailScrapeLabel.textContent =
+          linkedRows.length > 0 && fieldCount > 0
+            ? `Scrape ${Math.min(linkedRows.length, Number(detailMaxPages.value) || 25)} Detail Pages`
+            : "Scrape Detail Pages";
+      }
+      renderDetailFields();
+
+      btnDetect.disabled = anyRunning;
+      btnSwitch.disabled = anyRunning || state.candidateCount <= 1;
       btnExportCsv.disabled = rowCount === 0;
       btnExportXlsx.disabled = rowCount === 0;
-      btnSyncCloud.disabled = isSyncing || rowCount === 0;
+      btnSyncCloud.disabled = isSyncing || anyRunning || rowCount === 0;
 
       const cloud = host.getCloudState();
       if (!isSyncing) {
@@ -1151,14 +1462,14 @@
           createEmptyRow(
             displayHeaders.length,
             "No list detected yet",
-            "Open any directory, search results page, or table and click Detect Lists on Page.",
+            "Open any directory, search results page, or table and click Detect Lists.",
             "lists"
           )
         );
         return;
       }
 
-      const previewRows = state.rows.slice(0, 80);
+      const previewRows = state.rows.slice(0, 100);
       previewRows.forEach((row) => {
         const tr = document.createElement("tr");
         displayHeaders.forEach((_, colIdx) => {
@@ -1182,8 +1493,8 @@
       });
     }
 
-    // Runs inside the active webpage to detect tables & repeated card lists
-    function injectedListDetector(action, requestedIndex, preferredSignature) {
+    // Runs inside the active webpage to detect tables/lists, scroll, or click pagination/load-more buttons
+    function injectedListDetector(action, requestedIndex, preferredSignature, customSelector) {
       function isVisible(el) {
         if (!el || el.nodeType !== 1) return false;
         const style = window.getComputedStyle(el);
@@ -1191,7 +1502,7 @@
           return false;
         }
         const rect = el.getBoundingClientRect();
-        return rect.width >= 30 && rect.height >= 14;
+        return rect.width >= 20 && rect.height >= 12;
       }
 
       function cleanText(str) {
@@ -1217,20 +1528,61 @@
         return cls ? `${tag}.${cls}` : tag;
       }
 
-      function findNextPageElement() {
+      function findButtonBySelector(sel) {
+        if (!sel) return null;
+        try {
+          const el = document.querySelector(sel);
+          if (el && isVisible(el) && !el.disabled && el.getAttribute("aria-disabled") !== "true") {
+            return el;
+          }
+        } catch {
+          // Ignore invalid selector
+        }
+        return null;
+      }
+
+      function findNextPageElement(sel) {
+        const custom = findButtonBySelector(sel);
+        if (custom) return custom;
+
         const relNext = document.querySelector('a[rel="next"], link[rel="next"][href]');
         if (relNext && relNext.tagName === "A" && isVisible(relNext)) return relNext;
 
         const candidates = [...document.querySelectorAll("a[href], button, [role='button']")];
-        const nextRegex = /^(next|next page|more|load more|show more|suivant|avanti|siguiente|weiter|›|»|→|>)$/i;
-        const ariaRegex = /\b(next|next page|load more|show more)\b/i;
+        const nextRegex = /^(next|next page|بعدی|صفحه بعد|صفحه بعدی|suivant|avanti|siguiente|weiter|›|»|→|>)$/i;
+        const ariaRegex = /\b(next|next page)\b|صفحه بعد|بعدی/i;
 
         for (const el of candidates) {
           if (!isVisible(el)) continue;
           if (el.disabled || el.getAttribute("aria-disabled") === "true") continue;
           const text = cleanText(el.textContent);
           const aria = cleanText(el.getAttribute("aria-label") || el.getAttribute("title") || "");
-          if ((text.length <= 20 && nextRegex.test(text)) || ariaRegex.test(aria)) {
+          if ((text.length <= 24 && nextRegex.test(text)) || ariaRegex.test(aria)) {
+            return el;
+          }
+        }
+        return null;
+      }
+
+      function findLoadMoreElement(sel) {
+        const custom = findButtonBySelector(sel);
+        if (custom) return custom;
+
+        const candidates = [...document.querySelectorAll("button, a[href], [role='button']")];
+        const loadMoreRegex =
+          /^(load more|show more|view more|see more|more items|more results|مشاهده بیشتر|نمایش بیشتر|آگهی‌های بیشتر|آگهی های بیشتر|موارد بیشتر|بارگذاری بیشتر|بیشتر)$/i;
+        const partialRegex =
+          /\b(load more|show more|view more)\b|مشاهده بیشتر|نمایش بیشتر|آگهی.{0,3} بیشتر|بارگذاری بیشتر/i;
+
+        for (const el of candidates) {
+          if (!isVisible(el)) continue;
+          if (el.disabled || el.getAttribute("aria-disabled") === "true") continue;
+          const text = cleanText(el.textContent);
+          const aria = cleanText(el.getAttribute("aria-label") || el.getAttribute("title") || "");
+          if (
+            (text.length > 0 && text.length <= 36 && (loadMoreRegex.test(text) || partialRegex.test(text))) ||
+            partialRegex.test(aria)
+          ) {
             return el;
           }
         }
@@ -1432,7 +1784,6 @@
       function discoverCandidates() {
         const candidates = [];
 
-        // 1. HTML Tables
         document.querySelectorAll("table").forEach((table) => {
           if (!isVisible(table) || isIgnoredContainer(table)) return;
           const data = extractFromTable(table);
@@ -1449,7 +1800,6 @@
           });
         });
 
-        // 2. Repeated sibling cards/rows
         const containers = document.querySelectorAll("main, section, div, ul, ol, tbody");
         const seenContainers = new Set();
 
@@ -1487,7 +1837,6 @@
 
           const avgText =
             data.rows.reduce((sum, r) => sum + r.join(" ").length, 0) / data.rows.length;
-          // Skip tiny tag clouds / nav pills
           if (avgText < 12) return;
 
           seenContainers.add(container);
@@ -1500,7 +1849,6 @@
           });
         });
 
-        // Sort highest score first and deduplicate nested containers with same row count
         candidates.sort((a, b) => b.score - a.score);
         const filtered = [];
         for (const cand of candidates) {
@@ -1517,12 +1865,50 @@
         return filtered;
       }
 
+      if (action === "scroll_step") {
+        // Scroll both any scrollable list ancestor AND the window so virtual/infinite feeds load reliably
+        const activeState = window.__MAPLEAD_LIST_STATE__;
+        const activeEl = activeState?.candidates?.[activeState.activeIndex]?.el;
+        let scrolledContainer = false;
+
+        let cur = activeEl;
+        while (cur && cur !== document.body && cur !== document.documentElement) {
+          const style = window.getComputedStyle(cur);
+          if (/(auto|scroll)/i.test(style.overflowY) && cur.scrollHeight > cur.clientHeight + 40) {
+            const before = cur.scrollTop;
+            cur.scrollTop = Math.min(cur.scrollHeight, cur.scrollTop + Math.max(cur.clientHeight * 0.85, 500));
+            if (cur.scrollTop > before + 5) scrolledContainer = true;
+            break;
+          }
+          cur = cur.parentElement;
+        }
+
+        const beforeY = window.scrollY;
+        const stepY = Math.max(Math.round(window.innerHeight * 0.9), 700);
+        window.scrollBy({ top: stepY, behavior: "smooth" });
+        const reachedBottom =
+          window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 40;
+        return {
+          scrolled: scrolledContainer || window.scrollY > beforeY + 5 || !reachedBottom,
+          scrollY: window.scrollY,
+          scrollHeight: document.documentElement.scrollHeight
+        };
+      }
+
       if (action === "click_next") {
-        const nextBtn = findNextPageElement();
+        const nextBtn = findNextPageElement(customSelector);
         if (!nextBtn) return { clicked: false };
         nextBtn.scrollIntoView({ behavior: "smooth", block: "center" });
         nextBtn.click();
-        return { clicked: true };
+        return { clicked: true, label: cleanText(nextBtn.textContent).slice(0, 40) };
+      }
+
+      if (action === "click_load_more") {
+        const loadBtn = findLoadMoreElement(customSelector);
+        if (!loadBtn) return { clicked: false };
+        loadBtn.scrollIntoView({ behavior: "smooth", block: "center" });
+        loadBtn.click();
+        return { clicked: true, label: cleanText(loadBtn.textContent).slice(0, 40) };
       }
 
       let candidateList = window.__MAPLEAD_LIST_STATE__?.candidates || [];
@@ -1537,6 +1923,7 @@
           headers: [],
           rows: [],
           hasNextPage: false,
+          hasLoadMoreBtn: false,
           sourceUrl: location.href,
           sourceTitle: document.title || ""
         };
@@ -1551,7 +1938,7 @@
       }
 
       const chosen = candidateList[idx];
-      const cleanup = highlightElement(chosen.el);
+      const cleanup = action === "detect_silent" ? window.__MAPLEAD_LIST_STATE__?.cleanup : highlightElement(chosen.el);
       window.__MAPLEAD_LIST_STATE__ = {
         candidates: candidateList,
         activeIndex: idx,
@@ -1564,14 +1951,359 @@
         signature: chosen.signature,
         headers: chosen.headers,
         rows: chosen.rows,
-        hasNextPage: Boolean(findNextPageElement()),
+        hasNextPage: Boolean(findNextPageElement(customSelector)),
+        hasLoadMoreBtn: Boolean(findLoadMoreElement(customSelector)),
         sourceUrl: location.href,
         sourceTitle: document.title || ""
       };
     }
 
+    // Visual Element Picker injected into active webpage (used for both Pick Button & Pick Detail Field)
+    function injectedElementPicker(purpose) {
+      if (window.__MAPLEAD_PICKER_CLEANUP__) {
+        window.__MAPLEAD_PICKER_CLEANUP__();
+      }
+
+      const overlay = document.createElement("div");
+      overlay.id = "__maplead_picker_overlay__";
+      Object.assign(overlay.style, {
+        position: "fixed",
+        pointerEvents: "none",
+        zIndex: "2147483647",
+        border: "2.5px solid #10b981",
+        background: "rgba(16, 185, 129, 0.14)",
+        borderRadius: "6px",
+        boxShadow: "0 0 0 3px rgba(16, 185, 129, 0.22)",
+        display: "none",
+        transition: "all 60ms ease"
+      });
+
+      const tooltip = document.createElement("div");
+      tooltip.id = "__maplead_picker_tooltip__";
+      Object.assign(tooltip.style, {
+        position: "fixed",
+        pointerEvents: "none",
+        zIndex: "2147483647",
+        maxWidth: "300px",
+        padding: "5px 9px",
+        borderRadius: "7px",
+        background: "#0f172a",
+        color: "#f8fafc",
+        fontFamily: "system-ui, -apple-system, sans-serif",
+        fontSize: "11.5px",
+        fontWeight: "600",
+        boxShadow: "0 6px 18px rgba(0,0,0,0.35)",
+        whiteSpace: "nowrap",
+        overflow: "hidden",
+        textOverflow: "ellipsis",
+        display: "none"
+      });
+
+      document.body.appendChild(overlay);
+      document.body.appendChild(tooltip);
+
+      function cleanText(s) {
+        return String(s || "").replace(/\s+/g, " ").trim();
+      }
+
+      function escapeCss(str) {
+        return typeof CSS !== "undefined" && CSS.escape
+          ? CSS.escape(str)
+          : String(str).replace(/[^a-zA-Z0-9_-]/g, "\\$&");
+      }
+
+      function buildResilientSelector(el) {
+        if (!el || el.nodeType !== 1) return "";
+        if (el.id && !/^\d|[:.]/.test(el.id) && el.id.length < 48) {
+          const idSel = `#${escapeCss(el.id)}`;
+          try {
+            if (document.querySelectorAll(idSel).length === 1) return idSel;
+          } catch {
+            // fallback
+          }
+        }
+
+        const testId = el.getAttribute("data-testid") || el.getAttribute("itemprop");
+        if (testId && testId.length < 60) {
+          const attr = el.hasAttribute("data-testid") ? "data-testid" : "itemprop";
+          const attrSel = `[${attr}="${escapeCss(testId)}"]`;
+          try {
+            if (document.querySelectorAll(attrSel).length === 1) return attrSel;
+          } catch {
+            // fallback
+          }
+        }
+
+        const parts = [];
+        let cur = el;
+        let depth = 0;
+        while (cur && cur.nodeType === 1 && cur !== document.body && depth < 6) {
+          const tag = cur.tagName.toLowerCase();
+          let segment = tag;
+
+          if (cur.id && !/^\d|[:.]/.test(cur.id) && cur.id.length < 48) {
+            parts.unshift(`#${escapeCss(cur.id)}`);
+            break;
+          }
+
+          const stableClasses = [...cur.classList]
+            .filter(
+              (c) =>
+                c &&
+                c.length >= 2 &&
+                c.length <= 36 &&
+                !/^(active|selected|hover|focus|open|closed|is-|has-)/i.test(c) &&
+                !/[0-9a-f]{6,}/i.test(c)
+            )
+            .slice(0, 2);
+
+          if (stableClasses.length > 0) {
+            segment += `.${stableClasses.map(escapeCss).join(".")}`;
+          }
+
+          const parent = cur.parentElement;
+          if (parent) {
+            const sameTagSiblings = [...parent.children].filter(
+              (ch) => ch.tagName === cur.tagName
+            );
+            if (sameTagSiblings.length > 1) {
+              const nth = sameTagSiblings.indexOf(cur) + 1;
+              segment += `:nth-of-type(${nth})`;
+            }
+          }
+
+          parts.unshift(segment);
+          const candidate = parts.join(" > ");
+          try {
+            if (document.querySelectorAll(candidate).length === 1) {
+              return candidate;
+            }
+          } catch {
+            // continue building
+          }
+
+          cur = cur.parentElement;
+          depth++;
+        }
+
+        return parts.join(" > ");
+      }
+
+      // Detect key-value row label (e.g. Divar spec rows like "متراژ" -> "۱۲۰" or table th/td)
+      function detectLabelHint(el) {
+        const selfText = cleanText(el.textContent);
+        if (el.tagName === "TD") {
+          const prevTh = el.previousElementSibling;
+          if (prevTh && prevTh.tagName === "TH") {
+            const t = cleanText(prevTh.textContent);
+            if (t && t.length <= 40) return t;
+          }
+        }
+        if (el.tagName === "DD" && el.previousElementSibling?.tagName === "DT") {
+          const t = cleanText(el.previousElementSibling.textContent);
+          if (t && t.length <= 40) return t;
+        }
+        const parent = el.parentElement;
+        if (parent && parent.children.length === 2) {
+          const other = parent.children[0] === el ? parent.children[1] : parent.children[0];
+          const labelTxt = cleanText(other?.textContent);
+          if (labelTxt && labelTxt !== selfText && labelTxt.length <= 40) {
+            return labelTxt;
+          }
+        }
+        // Check 1 level up (e.g. wrapper div inside 2-column spec row)
+        const grand = parent?.parentElement;
+        if (grand && grand.children.length === 2) {
+          const otherBranch = grand.children[0] === parent ? grand.children[1] : grand.children[0];
+          const labelTxt = cleanText(otherBranch?.textContent);
+          if (labelTxt && labelTxt !== selfText && labelTxt.length <= 40) {
+            return labelTxt;
+          }
+        }
+        return "";
+      }
+
+      let lastEl = null;
+
+      function onMouseMove(e) {
+        const target = e.target;
+        if (!target || target === overlay || target === tooltip) return;
+        lastEl = target;
+        const rect = target.getBoundingClientRect();
+        overlay.style.display = "block";
+        overlay.style.left = `${Math.max(0, rect.left - 2)}px`;
+        overlay.style.top = `${Math.max(0, rect.top - 2)}px`;
+        overlay.style.width = `${rect.width + 4}px`;
+        overlay.style.height = `${rect.height + 4}px`;
+
+        const preview = cleanText(target.textContent).slice(0, 48);
+        const tag = target.tagName.toLowerCase();
+        tooltip.textContent = preview ? `${tag} · ${preview}` : tag;
+        tooltip.style.display = "block";
+        const topPos = rect.top > 34 ? rect.top - 30 : Math.min(window.innerHeight - 32, rect.bottom + 6);
+        tooltip.style.left = `${Math.min(window.innerWidth - 260, Math.max(8, rect.left))}px`;
+        tooltip.style.top = `${Math.max(6, topPos)}px`;
+      }
+
+      function cleanup() {
+        document.removeEventListener("mousemove", onMouseMove, true);
+        document.removeEventListener("click", onClick, true);
+        document.removeEventListener("keydown", onKeyDown, true);
+        overlay.remove();
+        tooltip.remove();
+        delete window.__MAPLEAD_PICKER_CLEANUP__;
+      }
+
+      function onClick(e) {
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+
+        const target = lastEl || e.target;
+        if (!target || target.nodeType !== 1) return;
+
+        const selector = buildResilientSelector(target);
+        const sampleText = cleanText(target.textContent).slice(0, 200);
+        const linkEl = target.matches("a[href]") ? target : target.querySelector("a[href]");
+        const sampleHref = linkEl && /^https?:/i.test(linkEl.href) ? linkEl.href : "";
+        const imgEl = target.matches("img[src]") ? target : target.querySelector("img[src]");
+        const sampleSrc = imgEl && /^https?:/i.test(imgEl.src) ? imgEl.src : "";
+        const labelHint = purpose === "detail_field" ? detectLabelHint(target) : "";
+
+        cleanup();
+        chrome.runtime.sendMessage({
+          type: "MAPLEAD_ELEMENT_PICKED",
+          purpose,
+          selector,
+          labelHint,
+          sampleText,
+          sampleHref,
+          sampleSrc,
+          tagName: target.tagName.toLowerCase()
+        });
+      }
+
+      function onKeyDown(e) {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          cleanup();
+          chrome.runtime.sendMessage({
+            type: "MAPLEAD_ELEMENT_PICK_CANCELLED",
+            purpose
+          });
+        }
+      }
+
+      document.addEventListener("mousemove", onMouseMove, true);
+      document.addEventListener("click", onClick, true);
+      document.addEventListener("keydown", onKeyDown, true);
+      window.__MAPLEAD_PICKER_CLEANUP__ = cleanup;
+    }
+
+    // Runs inside each opened Detail Page tab to extract all user-mapped fields cleanly
+    function injectedDetailExtractor(fields) {
+      function cleanText(s) {
+        return String(s || "").replace(/\s+/g, " ").trim();
+      }
+
+      function readValue(el, extractType) {
+        if (!el) return "";
+        if (extractType === "href") {
+          const link = el.matches("a[href]") ? el : el.querySelector("a[href]");
+          return link && /^https?:/i.test(link.href) ? link.href : cleanText(el.textContent);
+        }
+        if (extractType === "src") {
+          const img = el.matches("img[src]") ? el : el.querySelector("img[src]");
+          return img && /^https?:/i.test(img.src) ? img.src : "";
+        }
+        return cleanText(el.textContent);
+      }
+
+      function findValueByLabelHint(labelHint, extractType) {
+        if (!labelHint) return "";
+        const target = cleanText(labelHint).toLowerCase();
+        const nodes = document.querySelectorAll("th, dt, p, span, div, label");
+        for (const node of nodes) {
+          if (node.children.length > 2) continue;
+          const txt = cleanText(node.textContent).toLowerCase();
+          if (txt !== target) continue;
+
+          if (node.tagName === "TH" && node.nextElementSibling?.tagName === "TD") {
+            const val = readValue(node.nextElementSibling, extractType);
+            if (val) return val;
+          }
+          if (node.tagName === "DT" && node.nextElementSibling?.tagName === "DD") {
+            const val = readValue(node.nextElementSibling, extractType);
+            if (val) return val;
+          }
+          const parent = node.parentElement;
+          if (parent && parent.children.length === 2) {
+            const sibling = parent.children[0] === node ? parent.children[1] : parent.children[0];
+            const val = readValue(sibling, extractType);
+            if (val && val.toLowerCase() !== target) return val;
+          }
+          const grand = parent?.parentElement;
+          if (grand && grand.children.length === 2) {
+            const other = grand.children[0] === parent ? grand.children[1] : grand.children[0];
+            const val = readValue(other, extractType);
+            if (val && val.toLowerCase() !== target) return val;
+          }
+        }
+        return "";
+      }
+
+      const values = {};
+      let matchedCount = 0;
+
+      for (const field of fields) {
+        let val = "";
+        const extractType = field.extractType || "text";
+
+        // 1. Prefer label-based matching first when a clean key-value labelHint exists
+        if (field.labelHint) {
+          val = findValueByLabelHint(field.labelHint, extractType);
+        }
+
+        // 2. Fall back to CSS selector
+        if (!val && field.selector) {
+          try {
+            const el = document.querySelector(field.selector);
+            if (el) {
+              val = readValue(el, extractType);
+            }
+          } catch {
+            // Ignore malformed selector
+          }
+        }
+
+        values[field.name] = val.slice(0, 1200);
+        if (val) matchedCount++;
+      }
+
+      return { values, matchedCount };
+    }
+
+    async function waitForTabReady(tabId, maxWaitMs = 5500) {
+      return new Promise((resolve) => {
+        let settled = false;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          chrome.tabs.onUpdated.removeListener(onUpdated);
+          resolve();
+        };
+        const onUpdated = (updatedTabId, info) => {
+          if (updatedTabId === tabId && info.status === "complete") {
+            setTimeout(finish, 700);
+          }
+        };
+        chrome.tabs.onUpdated.addListener(onUpdated);
+        setTimeout(finish, maxWaitMs);
+      });
+    }
+
     async function runDetectOrSwitch(action, nextIdx = 0) {
-      if (isBusy) return;
+      if (isBusy || isLoadingMore || isScrapingDetails) return;
       const tab = await getActiveHttpTab();
       if (!tab) {
         setCloudFeedback("Open a regular website (http/https) to detect lists or tables.", true);
@@ -1586,18 +2318,16 @@
       }
 
       isBusy = true;
-      btnDetect.disabled = true;
-      btnSwitch.disabled = true;
-      btnNextPage.disabled = true;
       btnDetectLabel.textContent = action === "switch" ? "Switching…" : "Detecting…";
       cloudStatus.hidden = true;
+      render();
 
       try {
         activeTabId = tab.id;
         const [{ result }] = await chrome.scripting.executeScript({
           target: { tabId: tab.id },
           func: injectedListDetector,
-          args: [action, nextIdx, ""]
+          args: [action, nextIdx, "", state.customLoadBtnSelector || ""]
         });
 
         if (!result || result.found === 0) {
@@ -1610,143 +2340,451 @@
             candidateIndex: 0,
             candidateSignature: "",
             hasNextPage: false,
+            hasLoadMoreBtn: false,
             pagesCaptured: 0,
             headers: [],
             rows: []
           };
         } else {
+          // Auto-select the best load mode hint if user hasn't picked a custom button
+          let suggestedMode = state.loadMode;
+          if (!state.customLoadBtnSelector) {
+            if (result.hasNextPage) suggestedMode = "pagination";
+            else if (result.hasLoadMoreBtn) suggestedMode = "load_more";
+            else suggestedMode = "scroll";
+          }
+
           state = {
+            ...state,
             sourceUrl: result.sourceUrl || tab.url,
             sourceTitle: result.sourceTitle || tab.title || "",
             candidateCount: result.found,
             candidateIndex: result.index,
             candidateSignature: result.signature || "",
             hasNextPage: Boolean(result.hasNextPage),
+            hasLoadMoreBtn: Boolean(result.hasLoadMoreBtn),
             pagesCaptured: 1,
+            loadMode: suggestedMode,
             headers: result.headers || [],
             rows: result.rows || []
           };
         }
 
         await persistState();
-        render();
       } catch (error) {
         console.error("[MapLead List] Detection failed:", error);
         setCloudFeedback(error.message || "Could not inspect this page.", true);
       } finally {
         isBusy = false;
-        btnDetect.disabled = false;
-        btnDetectLabel.textContent = "Detect Lists on Page";
+        btnDetectLabel.textContent = "Detect Lists";
         render();
       }
     }
 
-    async function handleNextPageAppend() {
-      if (isBusy || !state.hasNextPage) return;
+    async function handleLoadMoreRun() {
+      if (isBusy || isLoadingMore || isScrapingDetails || state.rows.length === 0) return;
       const tab = await getActiveHttpTab();
-      if (!tab) return;
-
-      const hasAccess = await ensureTabOriginPermission(tab.url);
-      if (!hasAccess) {
-        setCloudFeedback("Allow site access when Chrome prompts to load the next page.", true);
+      if (!tab) {
+        setCloudFeedback("Open the listing tab to load more items.", true);
         return;
       }
 
-      isBusy = true;
-      btnDetect.disabled = true;
-      btnSwitch.disabled = true;
-      btnNextPage.disabled = true;
-      btnNextPage.textContent = "Loading…";
+      const hasAccess = await ensureTabOriginPermission(tab.url);
+      if (!hasAccess) {
+        setCloudFeedback("Allow site access when Chrome prompts to load more items.", true);
+        return;
+      }
+
+      const mode = state.loadMode || "scroll";
+      const maxSteps = Math.max(1, Math.min(50, Number(listLoadMaxSteps.value) || 10));
+      listLoadMaxSteps.value = String(maxSteps);
+
+      isLoadingMore = true;
+      stopLoadMoreRequested = false;
       cloudStatus.hidden = true;
+      activeTabId = tab.id;
+      render();
+
+      let totalAdded = 0;
+      let stepsDone = 0;
+      let consecutiveEmpty = 0;
 
       try {
-        activeTabId = tab.id;
-        const [{ result: clickRes }] = await chrome.scripting.executeScript({
-          target: { tabId: tab.id },
-          func: injectedListDetector,
-          args: ["click_next", 0, ""]
-        });
+        for (let step = 1; step <= maxSteps; step++) {
+          if (stopLoadMoreRequested) break;
 
-        if (!clickRes?.clicked) {
-          state.hasNextPage = false;
-          setCloudFeedback("No active Next Page button found.", true);
-          return;
-        }
+          updateListProgress({
+            stage: LOAD_MODES[mode]?.label || "Loading more",
+            target: `Step ${step} of ${maxSteps}`,
+            detail: `${state.rows.length} rows collected so far`,
+            completed: step - 1,
+            total: maxSteps,
+            active: true
+          });
 
-        // Wait for either full navigation or SPA DOM update
-        await new Promise((resolve) => {
-          let done = false;
-          const finish = () => {
-            if (done) return;
-            done = true;
-            chrome.tabs.onUpdated.removeListener(onUpdated);
-            resolve();
-          };
-          const onUpdated = (updatedTabId, info) => {
-            if (updatedTabId === tab.id && info.status === "complete") {
-              setTimeout(finish, 450);
+          if (mode === "scroll") {
+            await chrome.scripting.executeScript({
+              target: { tabId: tab.id },
+              func: injectedListDetector,
+              args: ["scroll_step", 0, state.candidateSignature || "", ""]
+            });
+            await new Promise((r) => setTimeout(r, 1450));
+          } else if (mode === "pagination") {
+            const [{ result: clickRes }] = await chrome.scripting.executeScript({
+              target: { tabId: tab.id },
+              func: injectedListDetector,
+              args: ["click_next", 0, "", state.customLoadBtnSelector || ""]
+            });
+            if (!clickRes?.clicked) {
+              setCloudFeedback("No active Next Page button found. Try 'Pick Button' to map it manually.", totalAdded === 0);
+              break;
             }
-          };
-          chrome.tabs.onUpdated.addListener(onUpdated);
-          setTimeout(finish, 2000);
-        });
-
-        const [{ result: nextRes }] = await chrome.scripting.executeScript({
-          target: { tabId: tab.id },
-          func: injectedListDetector,
-          args: ["detect", 0, state.candidateSignature || ""]
-        });
-
-        if (!nextRes || !nextRes.rows || nextRes.rows.length === 0) {
-          setCloudFeedback("Loaded next page, but no matching list rows were found.", true);
-          return;
-        }
-
-        // Deduplicate & append new rows
-        const existingKeys = new Set(state.rows.map((r) => r.join("|").toLowerCase()));
-        const targetColLen = Math.max(state.headers.length, (nextRes.headers || []).length);
-        while (state.headers.length < targetColLen) {
-          state.headers.push(nextRes.headers[state.headers.length] || `Column ${state.headers.length + 1}`);
-        }
-
-        let addedCount = 0;
-        nextRes.rows.forEach((row) => {
-          const normalized = Array.from({ length: targetColLen }, (_, i) => row[i] || "");
-          const key = normalized.join("|").toLowerCase();
-          if (!existingKeys.has(key)) {
-            existingKeys.add(key);
-            state.rows.push(normalized);
-            addedCount++;
+            await waitForTabReady(tab.id, 2400);
+          } else if (mode === "load_more") {
+            const [{ result: clickRes }] = await chrome.scripting.executeScript({
+              target: { tabId: tab.id },
+              func: injectedListDetector,
+              args: ["click_load_more", 0, "", state.customLoadBtnSelector || ""]
+            });
+            if (!clickRes?.clicked) {
+              setCloudFeedback("No active Load More button found. Try 'Pick Button' to select it.", totalAdded === 0);
+              break;
+            }
+            await new Promise((r) => setTimeout(r, 1600));
           }
-        });
 
-        state.hasNextPage = Boolean(nextRes.hasNextPage);
-        state.candidateCount = nextRes.found || state.candidateCount;
-        state.candidateIndex = nextRes.index ?? state.candidateIndex;
-        state.pagesCaptured = (state.pagesCaptured || 1) + 1;
+          if (stopLoadMoreRequested) break;
 
-        await persistState();
+          const [{ result: nextRes }] = await chrome.scripting.executeScript({
+            target: { tabId: tab.id },
+            func: injectedListDetector,
+            args: ["detect_silent", 0, state.candidateSignature || "", state.customLoadBtnSelector || ""]
+          });
+
+          const added = nextRes?.rows ? mergeNewRows(nextRes.headers || [], nextRes.rows) : 0;
+          totalAdded += added;
+          stepsDone = step;
+          state.hasNextPage = Boolean(nextRes?.hasNextPage);
+          state.hasLoadMoreBtn = Boolean(nextRes?.hasLoadMoreBtn);
+          if (added > 0) {
+            state.pagesCaptured = (state.pagesCaptured || 1) + 1;
+            consecutiveEmpty = 0;
+          } else {
+            consecutiveEmpty++;
+          }
+
+          await persistState();
+          render();
+
+          updateListProgress({
+            stage: LOAD_MODES[mode]?.label || "Loading more",
+            target: `${state.rows.length} total rows`,
+            detail: added > 0 ? `+${added} new rows in step ${step}` : "Checking for more items…",
+            completed: step,
+            total: maxSteps
+          });
+
+          if ((mode === "pagination" && added === 0) || consecutiveEmpty >= 2) {
+            break;
+          }
+        }
+
         setCloudFeedback(
-          addedCount > 0
-            ? `Added ${addedCount} new row${addedCount === 1 ? "" : "s"} from page ${state.pagesCaptured}.`
-            : "Reached end of list — no new unique rows found."
+          stopLoadMoreRequested
+            ? `Stopped after ${stepsDone} step${stepsDone === 1 ? "" : "s"} · +${totalAdded} new row${totalAdded === 1 ? "" : "s"} captured.`
+            : `Finished ${LOAD_MODES[mode]?.label} · +${totalAdded} new row${totalAdded === 1 ? "" : "s"} (${state.rows.length} total).`
         );
+        hideListProgressSoon();
       } catch (error) {
-        console.error("[MapLead List] Next page capture failed:", error);
-        setCloudFeedback(error.message || "Could not load the next page.", true);
+        console.error("[MapLead List] Load More run failed:", error);
+        setCloudFeedback(error.message || "Could not load more items from this page.", true);
+        hideListProgressSoon();
       } finally {
-        isBusy = false;
-        btnDetect.disabled = false;
-        btnNextPage.textContent = "Next Page +";
+        isLoadingMore = false;
+        stopLoadMoreRequested = false;
         render();
       }
     }
 
+    async function startVisualPicker(purpose) {
+      if (pickerState.active && pickerState.purpose === purpose) {
+        await stopVisualPicker();
+        return;
+      }
+      if (pickerState.active) {
+        await stopVisualPicker();
+      }
+
+      const tab = await getActiveHttpTab();
+      if (!tab) {
+        setCloudFeedback("Open a regular website (http/https) first.", true);
+        return;
+      }
+
+      const hasAccess = await ensureTabOriginPermission(tab.url);
+      if (!hasAccess) {
+        setCloudFeedback("Allow site access when Chrome prompts to pick elements visually.", true);
+        return;
+      }
+
+      try {
+        pickerState = { active: true, purpose, tabId: tab.id };
+        render();
+        await chrome.scripting.executeScript({
+          target: { tabId: tab.id },
+          func: injectedElementPicker,
+          args: [purpose]
+        });
+      } catch (error) {
+        pickerState = { active: false, purpose: null, tabId: null };
+        console.error("[MapLead Picker] Could not start picker:", error);
+        setCloudFeedback(error.message || "Could not activate picker on this page.", true);
+        render();
+      }
+    }
+
+    async function handleDetailScrape() {
+      if (isBusy || isLoadingMore || isScrapingDetails) return;
+      const fields = (state.detailFields || []).filter((f) => f.selector || f.labelHint);
+      if (fields.length === 0) {
+        setCloudFeedback("Pick at least one field on a sample item page first.", true);
+        return;
+      }
+
+      const linkedRows = getRowsWithLinks();
+      if (linkedRows.length === 0) {
+        setCloudFeedback("No item links found in the extracted table.", true);
+        return;
+      }
+
+      const maxPages = Math.max(1, Math.min(200, Number(detailMaxPages.value) || 25));
+      detailMaxPages.value = String(maxPages);
+      const targets = linkedRows.slice(0, maxPages);
+
+      // Request host permission for all unique detail-page origins in a single user gesture
+      const originSet = new Set();
+      targets.forEach(({ url }) => {
+        try {
+          originSet.add(`${new URL(url).origin}/*`);
+        } catch {
+          // ignore
+        }
+      });
+
+      let granted = false;
+      try {
+        granted = await chrome.permissions.request({ origins: [...originSet] });
+      } catch (err) {
+        console.error("[MapLead Detail] Permission request failed:", err);
+      }
+
+      if (!granted) {
+        setCloudFeedback("Allow domain access when Chrome prompts to scrape item detail pages.", true);
+        return;
+      }
+
+      await stopVisualPicker();
+      isScrapingDetails = true;
+      stopDetailRequested = false;
+      cloudStatus.hidden = true;
+      render();
+
+      // Ensure each mapped field has a column index in state.headers
+      const fieldColIndices = fields.map((field) => {
+        const cleanName = (field.name || "Detail Field").trim();
+        let colIdx = state.headers.findIndex(
+          (h) => String(h || "").trim().toLowerCase() === cleanName.toLowerCase()
+        );
+        if (colIdx === -1) {
+          colIdx = state.headers.length;
+          state.headers.push(cleanName);
+          state.rows.forEach((r) => {
+            while (r.length < state.headers.length) r.push("");
+          });
+        }
+        return { field, colIdx };
+      });
+
+      let workerTabId = null;
+      let completed = 0;
+      let succeeded = 0;
+
+      try {
+        const workerTab = await chrome.tabs.create({ url: "about:blank", active: false });
+        workerTabId = workerTab.id;
+
+        for (let i = 0; i < targets.length; i++) {
+          if (stopDetailRequested) break;
+          const { rowIndex, url } = targets[i];
+
+          updateListProgress({
+            stage: "Scraping detail pages",
+            target: formatDisplayUrl(url),
+            detail: `${succeeded} enriched · page ${i + 1} of ${targets.length}`,
+            completed,
+            total: targets.length,
+            active: true
+          });
+
+          try {
+            await chrome.tabs.update(workerTabId, { url });
+            await waitForTabReady(workerTabId, 6500);
+
+            // Retry extraction briefly for client-rendered SPAs (React/Next/Divar)
+            let extracted = { values: {}, matchedCount: 0 };
+            for (let attempt = 0; attempt < 4; attempt++) {
+              if (stopDetailRequested) break;
+              const [{ result }] = await chrome.scripting.executeScript({
+                target: { tabId: workerTabId },
+                func: injectedDetailExtractor,
+                args: [fields]
+              });
+              extracted = result || { values: {}, matchedCount: 0 };
+              if (extracted.matchedCount > 0) break;
+              await new Promise((r) => setTimeout(r, 650));
+            }
+
+            if (extracted.matchedCount > 0) {
+              succeeded++;
+              const targetRow = state.rows[rowIndex];
+              if (targetRow) {
+                while (targetRow.length < state.headers.length) targetRow.push("");
+                fieldColIndices.forEach(({ field, colIdx }) => {
+                  const val = extracted.values[field.name];
+                  if (val) targetRow[colIdx] = val;
+                });
+              }
+            }
+          } catch (pageErr) {
+            console.warn(`[MapLead Detail] Failed on ${url}:`, pageErr);
+          }
+
+          completed++;
+          await persistState();
+          render();
+
+          updateListProgress({
+            stage: "Scraping detail pages",
+            target: formatDisplayUrl(url),
+            detail: `${succeeded}/${completed} pages matched mapped fields`,
+            completed,
+            total: targets.length
+          });
+
+          if (!stopDetailRequested && i < targets.length - 1) {
+            await new Promise((r) => setTimeout(r, 450));
+          }
+        }
+
+        setCloudFeedback(
+          stopDetailRequested
+            ? `Stopped · scraped ${completed}/${targets.length} detail pages (${succeeded} enriched).`
+            : `Detail scraping complete · ${succeeded}/${completed} pages enriched with ${fields.length} field${fields.length === 1 ? "" : "s"}.`
+        );
+        hideListProgressSoon();
+      } catch (error) {
+        console.error("[MapLead Detail] Scrape failed:", error);
+        setCloudFeedback(error.message || "Could not complete detail page scraping.", true);
+        hideListProgressSoon();
+      } finally {
+        if (workerTabId) {
+          chrome.tabs.remove(workerTabId).catch(() => {});
+        }
+        isScrapingDetails = false;
+        stopDetailRequested = false;
+        render();
+      }
+    }
+
+    // Listen for Visual Picker results from the active webpage
+    chrome.runtime.onMessage.addListener((msg) => {
+      if (!msg || typeof msg !== "object") return;
+
+      if (msg.type === "MAPLEAD_ELEMENT_PICK_CANCELLED") {
+        pickerState = { active: false, purpose: null, tabId: null };
+        render();
+        return;
+      }
+
+      if (msg.type === "MAPLEAD_ELEMENT_PICKED") {
+        pickerState = { active: false, purpose: null, tabId: null };
+
+        if (msg.purpose === "load_button") {
+          state.customLoadBtnSelector = msg.selector || "";
+          state.customLoadBtnLabel = msg.sampleText || msg.tagName || "Button";
+          if (listLoadDrawer) listLoadDrawer.open = true;
+          persistState();
+          render();
+          return;
+        }
+
+        if (msg.purpose === "detail_field") {
+          const existingCount = (state.detailFields || []).length;
+          const defaultName =
+            (msg.labelHint && msg.labelHint.slice(0, 36)) ||
+            (msg.tagName === "h1" ? "Headline" : `Detail ${existingCount + 1}`);
+          const extractType =
+            !msg.sampleText && msg.sampleSrc
+              ? "src"
+              : !msg.sampleText && msg.sampleHref
+                ? "href"
+                : "text";
+
+          state.detailFields = state.detailFields || [];
+          state.detailFields.push({
+            id: `${Date.now()}_${existingCount}`,
+            name: defaultName,
+            selector: msg.selector || "",
+            labelHint: msg.labelHint || "",
+            extractType,
+            sampleText: msg.sampleText || "",
+            sampleHref: msg.sampleHref || "",
+            sampleSrc: msg.sampleSrc || ""
+          });
+          if (listDetailDrawer) listDetailDrawer.open = true;
+          persistState();
+          render();
+        }
+      }
+    });
+
+    // Event wiring
     btnDetect.addEventListener("click", () => runDetectOrSwitch("detect", 0));
     btnSwitch.addEventListener("click", () =>
       runDetectOrSwitch("switch", (state.candidateIndex || 0) + 1)
     );
-    btnNextPage.addEventListener("click", handleNextPageAppend);
+
+    btnLoadModeScroll.addEventListener("click", () => setLoadMode("scroll"));
+    btnLoadModePagination.addEventListener("click", () => setLoadMode("pagination"));
+    btnLoadModeButton.addEventListener("click", () => setLoadMode("load_more"));
+    btnListPickLoadBtn.addEventListener("click", () => startVisualPicker("load_button"));
+    btnListLoadStart.addEventListener("click", handleLoadMoreRun);
+    btnListLoadStop.addEventListener("click", () => {
+      stopLoadMoreRequested = true;
+    });
+
+    btnDetailOpenSample.addEventListener("click", async () => {
+      const linked = getRowsWithLinks();
+      if (linked.length === 0) return;
+      const sampleUrl = linked[0].url;
+      const tab = await getActiveHttpTab();
+      if (tab) {
+        await chrome.tabs.update(tab.id, { url: sampleUrl });
+      } else {
+        await chrome.tabs.create({ url: sampleUrl, active: true });
+      }
+    });
+    btnDetailPickField.addEventListener("click", () => startVisualPicker("detail_field"));
+    btnDetailClearFields.addEventListener("click", async () => {
+      state.detailFields = [];
+      await persistState();
+      render();
+    });
+    detailMaxPages.addEventListener("input", render);
+    btnDetailScrape.addEventListener("click", handleDetailScrape);
+    btnDetailStop.addEventListener("click", () => {
+      stopDetailRequested = true;
+    });
 
     btnExportCsv.addEventListener("click", () => {
       if (state.rows.length === 0) return;
@@ -1785,11 +2823,14 @@
           let phone = "";
           let email = "";
           const extras = [];
+          const rawMetadata = {};
 
           row.forEach((cell, colIdx) => {
             const val = String(cell || "").trim();
             if (!val) return;
             const header = state.headers[colIdx] || `Field ${colIdx + 1}`;
+            rawMetadata[header] = val.slice(0, 500);
+
             if (!website && isSafeHttpUrl(val)) {
               website = val;
               return;
@@ -1832,8 +2873,9 @@
             category: `Web List (${sourceHost})`.slice(0, 100),
             phone,
             website: resolvedWebsite,
-            description: extras.join(" | ").slice(0, 900),
+            description: extras.join(" | ").slice(0, 1400),
             keyword: state.sourceTitle || sourceHost,
+            raw_metadata: rawMetadata,
             scrapedAt: new Date().toISOString()
           };
         });
@@ -1869,16 +2911,23 @@
     });
 
     btnClear.addEventListener("click", async () => {
+      await stopVisualPicker();
       await clearPageHighlight();
-      if (state.rows.length === 0 && state.candidateCount === 0) return;
+      if (state.rows.length === 0 && state.candidateCount === 0 && (state.detailFields || []).length === 0) {
+        return;
+      }
       state = {
+        ...state,
         sourceUrl: "",
         sourceTitle: "",
         candidateCount: 0,
         candidateIndex: 0,
         candidateSignature: "",
         hasNextPage: false,
+        hasLoadMoreBtn: false,
         pagesCaptured: 0,
+        customLoadBtnSelector: "",
+        customLoadBtnLabel: "",
         headers: [],
         rows: []
       };
@@ -1889,6 +2938,7 @@
 
     window.addEventListener("maplead:view-changed", (event) => {
       if (event.detail?.previousView === "lists" && event.detail?.view !== "lists") {
+        stopVisualPicker();
         clearPageHighlight();
       }
     });
@@ -1897,10 +2947,11 @@
 
     // Hydrate stored list results
     chrome.storage.local.get("webListResults").then(({ webListResults }) => {
-      if (webListResults && Array.isArray(webListResults.rows)) {
+      if (webListResults && typeof webListResults === "object") {
         state = {
           ...state,
-          ...webListResults
+          ...webListResults,
+          detailFields: Array.isArray(webListResults.detailFields) ? webListResults.detailFields : []
         };
       }
       render();

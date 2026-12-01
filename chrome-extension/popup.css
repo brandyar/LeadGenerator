@@ -1531,6 +1531,12 @@ td a:hover {
   gap: 8px;
 }
 
+.list-primary-row {
+  display: grid;
+  grid-template-columns: 1.35fr 1fr;
+  gap: 8px;
+}
+
 .list-secondary-actions {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1541,6 +1547,245 @@ td a:hover {
   min-height: 33px;
   padding: 5px 10px;
   font-size: 11.5px;
+}
+
+.segmented-control-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  margin-bottom: 6px;
+}
+
+.segmented-control-3 .segmented-btn {
+  padding: 4px 5px;
+  font-size: 10.5px;
+}
+
+/* Collapsible Tool Drawers inside List Controls */
+.tool-drawer {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface-subtle);
+  box-shadow: var(--shadow-inset);
+  overflow: hidden;
+}
+
+.tool-drawer-summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  cursor: pointer;
+  user-select: none;
+  color: var(--ink);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.tool-drawer-summary::-webkit-details-marker {
+  display: none;
+}
+
+.tool-drawer-summary:hover {
+  color: var(--accent-text);
+}
+
+.tool-drawer[open] .tool-drawer-summary {
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--surface-header);
+}
+
+.tool-drawer-meta {
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 500;
+}
+
+.tool-drawer-body {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 8px 10px 10px;
+}
+
+.drawer-desc {
+  margin: 0;
+  color: var(--muted);
+  font-size: 10.5px;
+  line-height: 1.4;
+}
+
+.drawer-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.drawer-actions {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.drawer-actions .btn {
+  min-height: 32px;
+  padding: 5px 10px;
+  font-size: 11.5px;
+}
+
+.drawer-actions-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.inline-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink-secondary);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.compact-input {
+  width: 60px;
+  height: 27px;
+  padding: 3px 7px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  outline: none;
+}
+
+.compact-input:focus {
+  border-color: var(--accent);
+}
+
+.btn.btn-mini {
+  min-height: 28px;
+  padding: 4px 8px;
+  font-size: 11px;
+  border-radius: var(--radius-sm);
+}
+
+.btn.btn-mini[hidden],
+.drawer-actions .btn[hidden] {
+  display: none;
+}
+
+.picked-info {
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-size: 10.5px;
+  line-height: 1.4;
+  word-break: break-word;
+}
+
+.picked-info[hidden] {
+  display: none;
+}
+
+/* Detail Page Mapped Fields List */
+.detail-fields-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 132px;
+  overflow-y: auto;
+  padding-right: 2px;
+  scrollbar-width: thin;
+}
+
+.detail-fields-list[hidden] {
+  display: none;
+}
+
+.detail-field-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 6px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.detail-field-meta {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.detail-field-name {
+  width: 100%;
+  height: 23px;
+  padding: 2px 6px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 5px;
+  background: var(--surface-subtle);
+  color: var(--ink);
+  font-size: 11px;
+  font-weight: 600;
+  outline: none;
+}
+
+.detail-field-name:focus {
+  border-color: var(--accent);
+  background: var(--surface);
+}
+
+.detail-field-preview {
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding-left: 2px;
+}
+
+.detail-field-type {
+  height: 24px;
+  padding: 0 4px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--surface-subtle);
+  color: var(--ink-secondary);
+  font-size: 10px;
+  outline: none;
+  cursor: pointer;
+}
+
+.detail-field-remove {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 14px;
+  line-height: 1;
+}
+
+.detail-field-remove:hover {
+  background: var(--danger-soft);
+  color: var(--danger);
 }
 
 .mono-inline {
