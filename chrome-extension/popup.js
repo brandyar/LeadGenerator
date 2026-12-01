@@ -31,6 +31,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   // Cloud Sync elements
   const btnCloudSettings = document.getElementById("btnCloudSettings");
+  const btnThemeToggle = document.getElementById("btnThemeToggle");
   const cloudToggleLabel = document.getElementById("cloudToggleLabel");
   const cloudSettingsPanel = document.getElementById("cloudSettingsPanel");
   const cloudConnectedView = document.getElementById("cloudConnectedView");
@@ -57,6 +58,30 @@ document.addEventListener("DOMContentLoaded", async () => {
   let isConnectingCloud = false;
   let enrichmentProgressTimer;
   let enrichmentMessageTimer;
+
+  function applyTheme(theme) {
+    const resolved = theme === "dark" ? "dark" : "light";
+    document.documentElement.dataset.theme = resolved;
+    if (btnThemeToggle) {
+      const isDark = resolved === "dark";
+      btnThemeToggle.setAttribute("aria-pressed", String(isDark));
+      btnThemeToggle.title = isDark ? "Switch to light mode" : "Switch to dark mode";
+      btnThemeToggle.setAttribute("aria-label", isDark ? "Switch to light mode" : "Switch to dark mode");
+    }
+  }
+
+  // Apply stored or system-preferred theme immediately
+  const systemPrefersDark = window.matchMedia?.("(prefers-color-scheme: dark)")?.matches;
+  const { uiTheme: savedTheme } = await chrome.storage.local.get("uiTheme");
+  applyTheme(savedTheme || (systemPrefersDark ? "dark" : "light"));
+
+  if (btnThemeToggle) {
+    btnThemeToggle.addEventListener("click", async () => {
+      const nextTheme = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+      applyTheme(nextTheme);
+      await chrome.storage.local.set({ uiTheme: nextTheme });
+    });
+  }
 
   // Ensure default public Cloud App URL is loaded from cloud-config.json if present
   try {
@@ -990,7 +1015,6 @@ document.addEventListener("DOMContentLoaded", async () => {
         a.href = lead.website;
         a.target = "_blank";
         a.textContent = lead.website.replace(/^https?:\/\/(www\.)?/, "");
-        a.style.color = "#38bdf8";
         webTd.appendChild(a);
       } else {
         webTd.textContent = "—";
