@@ -1178,10 +1178,33 @@
       return linked;
     }
 
+    function normalizeLinkKey(rawUrl) {
+      if (!isSafeHttpUrl(rawUrl)) return "";
+      try {
+        const u = new URL(rawUrl);
+        u.hash = "";
+        return `${u.origin}${u.pathname.replace(/\/+$/, "")}${u.search}`.toLowerCase();
+      } catch {
+        return rawUrl.trim().toLowerCase();
+      }
+    }
+
+    function getRowDedupeKey(row, headers, compareWidth) {
+      const linkIdx = (headers || []).findIndex((h) => /^link$/i.test(String(h || "").trim()));
+      if (linkIdx >= 0 && isSafeHttpUrl(row[linkIdx])) {
+        return `url:${normalizeLinkKey(row[linkIdx])}`;
+      }
+      for (let i = 0; i < Math.min(row.length, compareWidth); i++) {
+        if (isSafeHttpUrl(row[i])) {
+          return `url:${normalizeLinkKey(row[i])}`;
+        }
+      }
+      return `txt:${row.slice(0, compareWidth).join("|").toLowerCase()}`;
+    }
+
     function mergeNewRows(incomingHeaders, incomingRows) {
       if (!Array.isArray(incomingRows) || incomingRows.length === 0) return 0;
 
-      // Preserve any existing custom detail-page columns at the right end of state.headers
       const incomingCols = Math.max(
         (incomingHeaders || []).length,
         ...incomingRows.map((r) => (Array.isArray(r) ? r.length : 0))
@@ -1201,12 +1224,12 @@
 
       const compareWidth = Math.min(incomingCols, state.headers.length);
       const existingKeys = new Set(
-        state.rows.map((r) => r.slice(0, compareWidth).join("|").toLowerCase())
+        state.rows.map((r) => getRowDedupeKey(r, state.headers, compareWidth))
       );
 
       let added = 0;
       incomingRows.forEach((rawRow) => {
-        const key = rawRow.slice(0, compareWidth).join("|").toLowerCase();
+        const key = getRowDedupeKey(rawRow, incomingHeaders || state.headers, compareWidth);
         if (!existingKeys.has(key)) {
           existingKeys.add(key);
           const padded = Array.from({ length: state.headers.length }, (_, i) =>
@@ -1283,10 +1306,12 @@
         nameInput.className = "detail-field-name";
         nameInput.value = field.name || `Field ${idx + 1}`;
         nameInput.placeholder = "Column name";
-        nameInput.addEventListener("change", () => {
+        const syncName = () => {
           state.detailFields[idx].name = nameInput.value.trim() || `Field ${idx + 1}`;
           persistState();
-        });
+        };
+        nameInput.addEventListener("input", syncName);
+        nameInput.addEventListener("change", syncName);
 
         const preview = document.createElement("span");
         preview.className = "detail-field-preview";
@@ -1781,9 +1806,32 @@
         return { headers, rows };
       }
 
+      function countUniqueLinks(rows) {
+        const links = new Set();
+        rows.forEach((r) => {
+          r.forEach((cell) => {
+            if (typeof cell === "string" && /^https?:\/\//i.test(cell)) {
+              links.add(cell.split("#")[0]);
+            }
+          });
+        });
+        return links.size;
+      }
+
+      function findCommonAncestor(elements) {
+        if (!elements || elements.length === 0) return document.body;
+        let ancestor = elements[0].parentElement;
+        while (ancestor && ancestor !== document.body) {
+          if (elements.every((el) => ancestor.contains(el))) return ancestor;
+          ancestor = ancestor.parentElement;
+        }
+        return document.body;
+      }
+
       function discoverCandidates() {
         const candidates = [];
 
+        // 1. HTML Tables
         document.querySelectorAll("table").forEach((table) => {
           if (!isVisible(table) || isIgnoredContainer(table)) return;
           const data = extractFromTable(table);
@@ -1791,15 +1839,55 @@
           const avgText =
             data.rows.reduce((sum, r) => sum + r.join(" ").length, 0) / data.rows.length;
           if (avgText < 6) return;
+          const uniqueLinks = countUniqueLinks(data.rows);
+          const linkBonus = uniqueLinks >= 2 ? 1.45 : 1;
           candidates.push({
             el: table,
+            items: [...table.querySelectorAll("tr")].filter((tr) => isVisible(tr)),
             signature: `table:${getItemSignature(table)}`,
-            score: data.rows.length * Math.min(data.headers.length, 6) * Math.min(avgText / 12, 4) * 1.25,
+            score: data.rows.length * Math.min(data.headers.length, 6) * Math.min(avgText / 12, 4) * 1.25 * linkBonus,
+            uniqueLinks,
             headers: data.headers,
             rows: data.rows
           });
         });
 
+        // 2. Semantic Repeating Cards across Virtualized / Grid Layouts (e.g. Divar, React Virtuoso, E-commerce grids)
+        const cardSelectors = "article, [role='article'], a[href]";
+        const cardGroups = new Map();
+        document.querySelectorAll(cardSelectors).forEach((el) => {
+          if (!isVisible(el) || isIgnoredContainer(el)) return;
+          const rect = el.getBoundingClientRect();
+          // Cards must be meaningful blocks, not small nav links or inline badges
+          if (rect.width < 120 || rect.height < 52) return;
+          if (el.tagName === "A" && el.closest("article")) return;
+          const sig = getItemSignature(el);
+          if (!cardGroups.has(sig)) cardGroups.set(sig, []);
+          cardGroups.get(sig).push(el);
+        });
+
+        cardGroups.forEach((items, sig) => {
+          if (items.length < 3) return;
+          const data = extractFromRepeatedItems(items);
+          if (!data || data.rows.length < 3) return;
+          const uniqueLinks = countUniqueLinks(data.rows);
+          const avgText =
+            data.rows.reduce((sum, r) => sum + r.join(" ").length, 0) / data.rows.length;
+          if (avgText < 12) return;
+          const ancestor = findCommonAncestor(items);
+          const linkBonus = uniqueLinks >= 3 ? 2.2 : 1;
+          candidates.push({
+            el: ancestor,
+            items,
+            signature: `cards:${sig}`,
+            score: data.rows.length * Math.min(data.headers.length, 6) * Math.min(avgText / 14, 4) * linkBonus,
+            uniqueLinks,
+            headers: data.headers,
+            rows: data.rows
+          });
+        });
+
+        // 3. Repeated direct-child sibling rows/items
         const containers = document.querySelectorAll("main, section, div, ul, ol, tbody");
         const seenContainers = new Set();
 
@@ -1808,6 +1896,8 @@
             return;
           }
           if (container.tagName === "TABLE" || container.tagName === "TBODY") return;
+          // Skip inside an individual <article> so we don't mistake one card's fields for a list
+          if (container.closest("article")) return;
 
           const visibleChildren = [...container.children].filter(
             (ch) => isVisible(ch) && !isIgnoredContainer(ch)
@@ -1839,11 +1929,16 @@
             data.rows.reduce((sum, r) => sum + r.join(" ").length, 0) / data.rows.length;
           if (avgText < 12) return;
 
+          const uniqueLinks = countUniqueLinks(data.rows);
+          const linkBonus = uniqueLinks >= 3 ? 1.85 : 1;
+
           seenContainers.add(container);
           candidates.push({
             el: container,
+            items: bestGroup,
             signature: `list:${getItemSignature(container)}>${bestSig}`,
-            score: data.rows.length * Math.min(data.headers.length, 5) * Math.min(avgText / 15, 4),
+            score: data.rows.length * Math.min(data.headers.length, 5) * Math.min(avgText / 15, 4) * linkBonus,
+            uniqueLinks,
             headers: data.headers,
             rows: data.rows
           });
@@ -1854,8 +1949,9 @@
         for (const cand of candidates) {
           const isDuplicate = filtered.some(
             (existing) =>
-              (existing.el.contains(cand.el) || cand.el.contains(existing.el)) &&
-              Math.abs(existing.rows.length - cand.rows.length) <= 1
+              (existing.el === cand.el || existing.el.contains(cand.el) || cand.el.contains(existing.el)) &&
+              Math.abs(existing.rows.length - cand.rows.length) <= 2 &&
+              Math.abs((existing.uniqueLinks || 0) - (cand.uniqueLinks || 0)) <= 2
           );
           if (!isDuplicate) {
             filtered.push(cand);
@@ -1866,32 +1962,50 @@
       }
 
       if (action === "scroll_step") {
-        // Scroll both any scrollable list ancestor AND the window so virtual/infinite feeds load reliably
         const activeState = window.__MAPLEAD_LIST_STATE__;
-        const activeEl = activeState?.candidates?.[activeState.activeIndex]?.el;
-        let scrolledContainer = false;
+        const activeCand = activeState?.candidates?.[activeState.activeIndex];
+        const activeEl = activeCand?.el;
+        const activeItems = activeCand?.items || [];
+        let moved = false;
 
+        // 1. Scroll the last currently rendered item into view to trigger IntersectionObserver sentinels
+        const lastItem = activeItems.length > 0 ? activeItems[activeItems.length - 1] : null;
+        if (lastItem && document.contains(lastItem)) {
+          try {
+            lastItem.scrollIntoView({ behavior: "instant", block: "end" });
+            moved = true;
+          } catch {
+            lastItem.scrollIntoView(false);
+          }
+        }
+
+        // 2. Scroll any scrollable ancestor of the list container
         let cur = activeEl;
         while (cur && cur !== document.body && cur !== document.documentElement) {
           const style = window.getComputedStyle(cur);
           if (/(auto|scroll)/i.test(style.overflowY) && cur.scrollHeight > cur.clientHeight + 40) {
             const before = cur.scrollTop;
-            cur.scrollTop = Math.min(cur.scrollHeight, cur.scrollTop + Math.max(cur.clientHeight * 0.85, 500));
-            if (cur.scrollTop > before + 5) scrolledContainer = true;
+            cur.scrollTop = Math.min(cur.scrollHeight, cur.scrollTop + Math.max(cur.clientHeight * 0.9, 650));
+            if (cur.scrollTop > before + 5) moved = true;
             break;
           }
           cur = cur.parentElement;
         }
 
-        const beforeY = window.scrollY;
-        const stepY = Math.max(Math.round(window.innerHeight * 0.9), 700);
-        window.scrollBy({ top: stepY, behavior: "smooth" });
-        const reachedBottom =
-          window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 40;
+        // 3. Also scroll window / document.scrollingElement directly
+        const scroller = document.scrollingElement || document.documentElement;
+        const beforeY = window.scrollY || scroller.scrollTop;
+        const beforeHeight = scroller.scrollHeight;
+        const stepY = Math.max(Math.round(window.innerHeight * 0.95), 850);
+        window.scrollBy({ top: stepY, behavior: "instant" });
+        const afterY = window.scrollY || scroller.scrollTop;
+        if (afterY > beforeY + 5) moved = true;
+
         return {
-          scrolled: scrolledContainer || window.scrollY > beforeY + 5 || !reachedBottom,
-          scrollY: window.scrollY,
-          scrollHeight: document.documentElement.scrollHeight
+          scrolled: moved,
+          scrollY: afterY,
+          scrollHeight: scroller.scrollHeight,
+          heightGrew: scroller.scrollHeight > beforeHeight
         };
       }
 
@@ -1912,7 +2026,7 @@
       }
 
       let candidateList = window.__MAPLEAD_LIST_STATE__?.candidates || [];
-      if (action === "detect" || candidateList.length === 0) {
+      if (action === "detect" || action === "detect_silent" || candidateList.length === 0) {
         candidateList = discoverCandidates();
       }
 
@@ -2012,113 +2126,154 @@
           : String(str).replace(/[^a-zA-Z0-9_-]/g, "\\$&");
       }
 
-      function buildResilientSelector(el) {
-        if (!el || el.nodeType !== 1) return "";
+      function getStableClasses(el) {
+        return [...el.classList]
+          .filter(
+            (c) =>
+              c &&
+              c.length >= 2 &&
+              c.length <= 42 &&
+              !/^(active|selected|hover|focus|open|closed|is-|has-)/i.test(c) &&
+              !/[0-9a-f]{7,}/i.test(c)
+          )
+          .slice(0, 2);
+      }
+
+      function buildSelectors(el) {
+        if (!el || el.nodeType !== 1) return { primary: "", fallback: "" };
+        const tag = el.tagName.toLowerCase();
+
+        // Semantic primary selector (avoids brittle nth-of-type when classes/tags/attrs are already unique)
+        let semantic = "";
         if (el.id && !/^\d|[:.]/.test(el.id) && el.id.length < 48) {
           const idSel = `#${escapeCss(el.id)}`;
           try {
-            if (document.querySelectorAll(idSel).length === 1) return idSel;
+            if (document.querySelectorAll(idSel).length === 1) semantic = idSel;
           } catch {
-            // fallback
+            // ignore
           }
         }
-
-        const testId = el.getAttribute("data-testid") || el.getAttribute("itemprop");
-        if (testId && testId.length < 60) {
-          const attr = el.hasAttribute("data-testid") ? "data-testid" : "itemprop";
-          const attrSel = `[${attr}="${escapeCss(testId)}"]`;
+        if (!semantic) {
+          const testId = el.getAttribute("data-testid") || el.getAttribute("itemprop");
+          if (testId && testId.length < 60) {
+            const attr = el.hasAttribute("data-testid") ? "data-testid" : "itemprop";
+            const attrSel = `[${attr}="${escapeCss(testId)}"]`;
+            try {
+              if (document.querySelectorAll(attrSel).length === 1) semantic = attrSel;
+            } catch {
+              // ignore
+            }
+          }
+        }
+        if (!semantic && tag === "h1") {
           try {
-            if (document.querySelectorAll(attrSel).length === 1) return attrSel;
+            if (document.querySelectorAll("h1").length === 1) semantic = "h1";
           } catch {
-            // fallback
+            // ignore
+          }
+        }
+        if (!semantic) {
+          const ownClasses = getStableClasses(el);
+          if (ownClasses.length > 0) {
+            const clsSel = `${tag}.${ownClasses.map(escapeCss).join(".")}`;
+            try {
+              if (document.querySelectorAll(clsSel).length === 1) semantic = clsSel;
+            } catch {
+              // ignore
+            }
           }
         }
 
-        const parts = [];
+        // Ancestor-scoped class selector without nth-of-type first
+        if (!semantic) {
+          const softParts = [];
+          let cur = el;
+          let depth = 0;
+          while (cur && cur.nodeType === 1 && cur !== document.body && depth < 5) {
+            const t = cur.tagName.toLowerCase();
+            const cls = getStableClasses(cur);
+            softParts.unshift(cls.length > 0 ? `${t}.${cls.map(escapeCss).join(".")}` : t);
+            const cand = softParts.join(" ");
+            try {
+              if (document.querySelectorAll(cand).length === 1) {
+                semantic = cand;
+                break;
+              }
+            } catch {
+              // continue
+            }
+            cur = cur.parentElement;
+            depth++;
+          }
+        }
+
+        // Strict structural fallback selector
+        const strictParts = [];
         let cur = el;
         let depth = 0;
         while (cur && cur.nodeType === 1 && cur !== document.body && depth < 6) {
-          const tag = cur.tagName.toLowerCase();
-          let segment = tag;
-
+          const t = cur.tagName.toLowerCase();
+          let segment = t;
           if (cur.id && !/^\d|[:.]/.test(cur.id) && cur.id.length < 48) {
-            parts.unshift(`#${escapeCss(cur.id)}`);
+            strictParts.unshift(`#${escapeCss(cur.id)}`);
             break;
           }
-
-          const stableClasses = [...cur.classList]
-            .filter(
-              (c) =>
-                c &&
-                c.length >= 2 &&
-                c.length <= 36 &&
-                !/^(active|selected|hover|focus|open|closed|is-|has-)/i.test(c) &&
-                !/[0-9a-f]{6,}/i.test(c)
-            )
-            .slice(0, 2);
-
-          if (stableClasses.length > 0) {
-            segment += `.${stableClasses.map(escapeCss).join(".")}`;
-          }
-
+          const cls = getStableClasses(cur);
+          if (cls.length > 0) segment += `.${cls.map(escapeCss).join(".")}`;
           const parent = cur.parentElement;
           if (parent) {
-            const sameTagSiblings = [...parent.children].filter(
-              (ch) => ch.tagName === cur.tagName
-            );
+            const sameTagSiblings = [...parent.children].filter((ch) => ch.tagName === cur.tagName);
             if (sameTagSiblings.length > 1) {
-              const nth = sameTagSiblings.indexOf(cur) + 1;
-              segment += `:nth-of-type(${nth})`;
+              segment += `:nth-of-type(${sameTagSiblings.indexOf(cur) + 1})`;
             }
           }
-
-          parts.unshift(segment);
-          const candidate = parts.join(" > ");
+          strictParts.unshift(segment);
+          const candidate = strictParts.join(" > ");
           try {
-            if (document.querySelectorAll(candidate).length === 1) {
-              return candidate;
-            }
+            if (document.querySelectorAll(candidate).length === 1) break;
           } catch {
-            // continue building
+            // continue
           }
-
           cur = cur.parentElement;
           depth++;
         }
 
-        return parts.join(" > ");
+        const fallback = strictParts.join(" > ");
+        return { primary: semantic || fallback, fallback };
       }
 
-      // Detect key-value row label (e.g. Divar spec rows like "متراژ" -> "۱۲۰" or table th/td)
+      // Only detect genuine static key-value labels (e.g. "متراژ", "قیمت کل", "Price"), NEVER dynamic timestamps/numbers
+      function isStaticFieldLabel(text, selfText) {
+        if (!text || text === selfText) return false;
+        if (text.length < 2 || text.length > 34) return false;
+        // Reject strings containing Latin or Persian/Arabic digits (timestamps, prices, counters)
+        if (/[0-9۰-۹٠-٩]/.test(text)) return false;
+        return true;
+      }
+
       function detectLabelHint(el) {
         const selfText = cleanText(el.textContent);
         if (el.tagName === "TD") {
           const prevTh = el.previousElementSibling;
           if (prevTh && prevTh.tagName === "TH") {
             const t = cleanText(prevTh.textContent);
-            if (t && t.length <= 40) return t;
+            if (isStaticFieldLabel(t, selfText)) return t;
           }
         }
         if (el.tagName === "DD" && el.previousElementSibling?.tagName === "DT") {
           const t = cleanText(el.previousElementSibling.textContent);
-          if (t && t.length <= 40) return t;
+          if (isStaticFieldLabel(t, selfText)) return t;
         }
+        // Only treat the FIRST child of a 2-child spec row as a label when the user clicked the SECOND child (value)
         const parent = el.parentElement;
-        if (parent && parent.children.length === 2) {
-          const other = parent.children[0] === el ? parent.children[1] : parent.children[0];
-          const labelTxt = cleanText(other?.textContent);
-          if (labelTxt && labelTxt !== selfText && labelTxt.length <= 40) {
-            return labelTxt;
-          }
+        if (parent && parent.children.length === 2 && parent.children[1] === el) {
+          const labelTxt = cleanText(parent.children[0]?.textContent);
+          if (isStaticFieldLabel(labelTxt, selfText)) return labelTxt;
         }
-        // Check 1 level up (e.g. wrapper div inside 2-column spec row)
         const grand = parent?.parentElement;
-        if (grand && grand.children.length === 2) {
-          const otherBranch = grand.children[0] === parent ? grand.children[1] : grand.children[0];
-          const labelTxt = cleanText(otherBranch?.textContent);
-          if (labelTxt && labelTxt !== selfText && labelTxt.length <= 40) {
-            return labelTxt;
-          }
+        if (grand && grand.children.length === 2 && grand.children[1] === parent) {
+          const labelTxt = cleanText(grand.children[0]?.textContent);
+          if (isStaticFieldLabel(labelTxt, selfText)) return labelTxt;
         }
         return "";
       }
@@ -2162,7 +2317,7 @@
         const target = lastEl || e.target;
         if (!target || target.nodeType !== 1) return;
 
-        const selector = buildResilientSelector(target);
+        const selectors = buildSelectors(target);
         const sampleText = cleanText(target.textContent).slice(0, 200);
         const linkEl = target.matches("a[href]") ? target : target.querySelector("a[href]");
         const sampleHref = linkEl && /^https?:/i.test(linkEl.href) ? linkEl.href : "";
@@ -2174,7 +2329,8 @@
         chrome.runtime.sendMessage({
           type: "MAPLEAD_ELEMENT_PICKED",
           purpose,
-          selector,
+          selector: selectors.primary,
+          fallbackSelector: selectors.fallback,
           labelHint,
           sampleText,
           sampleHref,
@@ -2237,50 +2393,56 @@
             if (val) return val;
           }
           const parent = node.parentElement;
-          if (parent && parent.children.length === 2) {
-            const sibling = parent.children[0] === node ? parent.children[1] : parent.children[0];
-            const val = readValue(sibling, extractType);
+          if (parent && parent.children.length === 2 && parent.children[0] === node) {
+            const val = readValue(parent.children[1], extractType);
             if (val && val.toLowerCase() !== target) return val;
           }
           const grand = parent?.parentElement;
-          if (grand && grand.children.length === 2) {
-            const other = grand.children[0] === parent ? grand.children[1] : grand.children[0];
-            const val = readValue(other, extractType);
+          if (grand && grand.children.length === 2 && grand.children[0] === parent) {
+            const val = readValue(grand.children[1], extractType);
             if (val && val.toLowerCase() !== target) return val;
           }
         }
         return "";
       }
 
-      const values = {};
+      const valuesById = {};
       let matchedCount = 0;
 
       for (const field of fields) {
         let val = "";
         const extractType = field.extractType || "text";
 
-        // 1. Prefer label-based matching first when a clean key-value labelHint exists
+        // 1. Prefer genuine static label-based matching first (immune to row order shifts)
         if (field.labelHint) {
           val = findValueByLabelHint(field.labelHint, extractType);
         }
 
-        // 2. Fall back to CSS selector
+        // 2. Primary resilient CSS selector
         if (!val && field.selector) {
           try {
             const el = document.querySelector(field.selector);
-            if (el) {
-              val = readValue(el, extractType);
-            }
+            if (el) val = readValue(el, extractType);
           } catch {
             // Ignore malformed selector
           }
         }
 
-        values[field.name] = val.slice(0, 1200);
+        // 3. Strict fallback CSS selector
+        if (!val && field.fallbackSelector && field.fallbackSelector !== field.selector) {
+          try {
+            const el = document.querySelector(field.fallbackSelector);
+            if (el) val = readValue(el, extractType);
+          } catch {
+            // Ignore malformed selector
+          }
+        }
+
+        valuesById[field.id] = val.slice(0, 1200);
         if (val) matchedCount++;
       }
 
-      return { values, matchedCount };
+      return { valuesById, matchedCount };
     }
 
     async function waitForTabReady(tabId, maxWaitMs = 5500) {
@@ -2308,6 +2470,23 @@
       if (!tab) {
         setCloudFeedback("Open a regular website (http/https) to detect lists or tables.", true);
         return;
+      }
+
+      // Guard: if the user is on a captured item detail page, warn before overwriting their captured list
+      if (action === "detect" && state.rows.length > 0) {
+        const currentKey = normalizeLinkKey(tab.url);
+        const isCapturedDetailPage = getRowsWithLinks().some(
+          ({ url }) => normalizeLinkKey(url) === currentKey
+        );
+        if (isCapturedDetailPage) {
+          const proceed = confirm(
+            "This tab is one of your captured item detail pages.\n\nTo extract fields from this page as columns (1 row per page), open 'Detail Pages (Field Mapper)' and click 'Pick Field on Page'.\n\nClick Cancel to keep your list, or OK to overwrite it with lists on this page."
+          );
+          if (!proceed) {
+            if (listDetailDrawer) listDetailDrawer.open = true;
+            return;
+          }
+        }
       }
 
       const hasAccess = await ensureTabOriginPermission(tab.url);
@@ -2428,7 +2607,7 @@
               func: injectedListDetector,
               args: ["scroll_step", 0, state.candidateSignature || "", ""]
             });
-            await new Promise((r) => setTimeout(r, 1450));
+            await new Promise((r) => setTimeout(r, consecutiveEmpty > 0 ? 2200 : 1550));
           } else if (mode === "pagination") {
             const [{ result: clickRes }] = await chrome.scripting.executeScript({
               target: { tabId: tab.id },
@@ -2450,7 +2629,7 @@
               setCloudFeedback("No active Load More button found. Try 'Pick Button' to select it.", totalAdded === 0);
               break;
             }
-            await new Promise((r) => setTimeout(r, 1600));
+            await new Promise((r) => setTimeout(r, 1750));
           }
 
           if (stopLoadMoreRequested) break;
@@ -2479,12 +2658,12 @@
           updateListProgress({
             stage: LOAD_MODES[mode]?.label || "Loading more",
             target: `${state.rows.length} total rows`,
-            detail: added > 0 ? `+${added} new rows in step ${step}` : "Checking for more items…",
+            detail: added > 0 ? `+${added} new rows in step ${step}` : `Waiting for new items (${consecutiveEmpty}/4)…`,
             completed: step,
             total: maxSteps
           });
 
-          if ((mode === "pagination" && added === 0) || consecutiveEmpty >= 2) {
+          if ((mode === "pagination" && added === 0) || consecutiveEmpty >= 4) {
             break;
           }
         }
@@ -2589,11 +2768,12 @@
       cloudStatus.hidden = true;
       render();
 
-      // Ensure each mapped field has a column index in state.headers
-      const fieldColIndices = fields.map((field) => {
-        const cleanName = (field.name || "Detail Field").trim();
+      // Ensure each mapped field has its own unique column in state.headers (strictly 1 row = 1 detail page)
+      const usedColIndices = new Set();
+      const fieldColIndices = fields.map((field, idx) => {
+        const cleanName = (field.name || `Detail ${idx + 1}`).trim();
         let colIdx = state.headers.findIndex(
-          (h) => String(h || "").trim().toLowerCase() === cleanName.toLowerCase()
+          (h, i) => !usedColIndices.has(i) && String(h || "").trim().toLowerCase() === cleanName.toLowerCase()
         );
         if (colIdx === -1) {
           colIdx = state.headers.length;
@@ -2602,6 +2782,7 @@
             while (r.length < state.headers.length) r.push("");
           });
         }
+        usedColIndices.add(colIdx);
         return { field, colIdx };
       });
 
@@ -2630,18 +2811,18 @@
             await chrome.tabs.update(workerTabId, { url });
             await waitForTabReady(workerTabId, 6500);
 
-            // Retry extraction briefly for client-rendered SPAs (React/Next/Divar)
-            let extracted = { values: {}, matchedCount: 0 };
-            for (let attempt = 0; attempt < 4; attempt++) {
+            // Retry until all mapped fields hydrate (handles React/Next/Divar SPAs cleanly)
+            let extracted = { valuesById: {}, matchedCount: 0 };
+            for (let attempt = 0; attempt < 5; attempt++) {
               if (stopDetailRequested) break;
               const [{ result }] = await chrome.scripting.executeScript({
                 target: { tabId: workerTabId },
                 func: injectedDetailExtractor,
                 args: [fields]
               });
-              extracted = result || { values: {}, matchedCount: 0 };
-              if (extracted.matchedCount > 0) break;
-              await new Promise((r) => setTimeout(r, 650));
+              extracted = result || { valuesById: {}, matchedCount: 0 };
+              if (extracted.matchedCount >= fields.length) break;
+              await new Promise((r) => setTimeout(r, 600));
             }
 
             if (extracted.matchedCount > 0) {
@@ -2650,7 +2831,7 @@
               if (targetRow) {
                 while (targetRow.length < state.headers.length) targetRow.push("");
                 fieldColIndices.forEach(({ field, colIdx }) => {
-                  const val = extracted.values[field.name];
+                  const val = extracted.valuesById[field.id];
                   if (val) targetRow[colIdx] = val;
                 });
               }
@@ -2678,8 +2859,8 @@
 
         setCloudFeedback(
           stopDetailRequested
-            ? `Stopped · scraped ${completed}/${targets.length} detail pages (${succeeded} enriched).`
-            : `Detail scraping complete · ${succeeded}/${completed} pages enriched with ${fields.length} field${fields.length === 1 ? "" : "s"}.`
+            ? `Stopped · ${succeeded}/${completed} pages enriched with ${fields.length} column${fields.length === 1 ? "" : "s"}.`
+            : `Done · ${succeeded}/${completed} rows enriched with ${fields.length} new column${fields.length === 1 ? "" : "s"} (scroll table right or export CSV/Excel).`
         );
         hideListProgressSoon();
       } catch (error) {
@@ -2735,6 +2916,7 @@
             id: `${Date.now()}_${existingCount}`,
             name: defaultName,
             selector: msg.selector || "",
+            fallbackSelector: msg.fallbackSelector || "",
             labelHint: msg.labelHint || "",
             extractType,
             sampleText: msg.sampleText || "",
