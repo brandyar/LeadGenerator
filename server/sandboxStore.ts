@@ -565,12 +565,21 @@ export function sandboxIngestExtensionBatch(params: {
   let updatedCount = 0;
 
   for (const item of params.leads) {
-    const existing = leads.find(
-      (l) =>
-        l.owner_id === ownerId &&
-        ((item.maps_url_key && l.maps_url_key === item.maps_url_key) ||
-          (item.phone && l.phone === item.phone))
-    );
+    const existing = leads.find((l) => {
+      if (l.owner_id !== ownerId) return false;
+      if (item.maps_url_key && l.maps_url_key === item.maps_url_key) return true;
+      if (item.phone && l.phone === item.phone) return true;
+      if (!item.maps_url_key && item.category === 'Web Contact' && item.website_host) {
+        if (l.website_host === item.website_host && l.category === 'Web Contact') return true;
+      }
+      if (!item.maps_url_key && item.primary_email && l.primary_email === item.primary_email) {
+        if (item.category === 'Web Contact' || l.business_name === item.business_name) return true;
+      }
+      if (!item.maps_url_key && item.business_name && item.website) {
+        if (l.business_name === item.business_name && l.website === item.website) return true;
+      }
+      return false;
+    });
 
     if (existing) {
       Object.assign(existing, item, {

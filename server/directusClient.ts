@@ -729,6 +729,50 @@ export async function directusIngestExtensionBatch(params: {
       existingLead = dups[0];
     }
 
+    if (!existingLead && !lead.maps_url_key && lead.category === 'Web Contact' && lead.website_host) {
+      const hostQuery = new URLSearchParams({
+        'filter[owner_id][_eq]': ownerId,
+        'filter[website_host][_eq]': lead.website_host,
+        'filter[category][_eq]': 'Web Contact',
+        limit: '1',
+      });
+      const dups = await directusRequest<LeadRecord[]>(
+        `/items/leads?${hostQuery.toString()}`,
+        { useAdmin: true }
+      );
+      existingLead = dups[0];
+    }
+
+    if (!existingLead && !lead.maps_url_key && lead.primary_email) {
+      const emailQuery = new URLSearchParams({
+        'filter[owner_id][_eq]': ownerId,
+        'filter[primary_email][_eq]': lead.primary_email,
+        limit: '1',
+      });
+      if (lead.category !== 'Web Contact' && lead.business_name) {
+        emailQuery.set('filter[business_name][_eq]', lead.business_name);
+      }
+      const dups = await directusRequest<LeadRecord[]>(
+        `/items/leads?${emailQuery.toString()}`,
+        { useAdmin: true }
+      );
+      existingLead = dups[0];
+    }
+
+    if (!existingLead && !lead.maps_url_key && lead.business_name && lead.website) {
+      const listRowQuery = new URLSearchParams({
+        'filter[owner_id][_eq]': ownerId,
+        'filter[business_name][_eq]': lead.business_name,
+        'filter[website][_eq]': lead.website,
+        limit: '1',
+      });
+      const dups = await directusRequest<LeadRecord[]>(
+        `/items/leads?${listRowQuery.toString()}`,
+        { useAdmin: true }
+      );
+      existingLead = dups[0];
+    }
+
     if (existingLead) {
       await directusRequest(`/items/leads/${encodeURIComponent(existingLead.id)}`, {
         method: 'PATCH',

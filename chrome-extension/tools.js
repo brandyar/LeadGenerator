@@ -76,6 +76,16 @@
     return tab;
   }
 
+  async function ensureTabOriginPermission(tabUrl) {
+    try {
+      const originPattern = `${new URL(tabUrl).origin}/*`;
+      return await chrome.permissions.request({ origins: [originPattern] });
+    } catch (error) {
+      console.warn("[MapLead] Host permission request failed:", error);
+      return false;
+    }
+  }
+
   function createEmptyRow(colspan, title, subtitle, iconKind) {
     const tr = document.createElement("tr");
     tr.className = "empty-row";
@@ -509,13 +519,19 @@
         return;
       }
 
+      const tabUrl = new URL(tab.url);
+      const tabHost = tabUrl.hostname.toLowerCase();
+
+      const hasAccess = await ensureTabOriginPermission(tab.url);
+      if (!hasAccess) {
+        setCloudFeedback(`Allow access to ${tabHost} when Chrome prompts so MapLead can scan this page.`, true);
+        return;
+      }
+
       isScanning = true;
       btnScan.disabled = true;
       btnScanLabel.textContent = "Scanning…";
       cloudStatus.hidden = true;
-
-      const tabUrl = new URL(tab.url);
-      const tabHost = tabUrl.hostname.toLowerCase();
       updateProgress({
         stage: "Scanning active page",
         current: tabHost,
@@ -1562,6 +1578,13 @@
         return;
       }
 
+      const hasAccess = await ensureTabOriginPermission(tab.url);
+      if (!hasAccess) {
+        const hostLabel = formatDisplayUrl(tab.url).split("/")[0];
+        setCloudFeedback(`Allow access to ${hostLabel} when Chrome prompts so MapLead can detect lists on this page.`, true);
+        return;
+      }
+
       isBusy = true;
       btnDetect.disabled = true;
       btnSwitch.disabled = true;
@@ -1622,6 +1645,12 @@
       if (isBusy || !state.hasNextPage) return;
       const tab = await getActiveHttpTab();
       if (!tab) return;
+
+      const hasAccess = await ensureTabOriginPermission(tab.url);
+      if (!hasAccess) {
+        setCloudFeedback("Allow site access when Chrome prompts to load the next page.", true);
+        return;
+      }
 
       isBusy = true;
       btnDetect.disabled = true;
