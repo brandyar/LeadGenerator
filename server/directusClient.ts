@@ -1,12 +1,29 @@
 import crypto from 'crypto';
 import type {
+  AccountUsageSummary,
   CloudUser,
+  ExtensionEntitlements,
   ExtensionTokenRecord,
   LeadRecord,
   LeadStatus,
+  PlanTier,
+  SavedSegmentFilters,
+  SavedSegmentRecord,
   ScrapeCampaign,
   SyncLogRecord,
 } from '../src/types.ts';
+import {
+  findDuplicateLeadClusters,
+  getLeadDedupeKeys,
+  mergeLeadDataNonDestructive,
+  normalizeHostKey,
+} from '../src/lib/leadIntelligence.ts';
+import {
+  buildAccountUsageSummary,
+  createQuotaError,
+  getMonthWindow,
+  normalizePlanTier,
+} from './plans.ts';
 import { isValidId, validateDirectusBaseUrl } from './validation.ts';
 
 function toSafeString(val: unknown, fallback = ''): string {
@@ -274,22 +291,211 @@ export async function directusRegister(params: {
 }
 
 export async function directusGetMe(accessToken: string): Promise<CloudUser> {
-  const me = await directusRequest<{
+  type RawMe = {
     id: string;
     email: string;
     first_name?: string;
     last_name?: string;
     plan?: string;
-  }>('/users/me?fields=id,email,first_name,last_name,plan', {
-    token: accessToken,
-  });
+  };
+  let me: RawMe;
+  try {
+    me = await directusRequest<RawMe>('/users/me?fields=id,email,first_name,last_name,plan', {
+      token: accessToken,
+    });
+  } catch (err) {
+    const status = (err as { status?: number })?.status;
+    if (status === 400 || status === 403) {
+      me = await directusRequest<RawMe>('/users/me?fields=id,email,first_name,last_name', {
+        token: accessToken,
+      });
+    } else {
+      throw err;
+    }
+  }
 
   return {
     id: toSafeString(me?.id, ''),
     email: toSafeString(me?.email, ''),
     first_name: toSafeString(me?.first_name, ''),
     last_name: toSafeString(me?.last_name, ''),
-    plan: toSafeString(me?.plan, 'free'),
+    plan: normalizePlanTier(me?.plan),
+  };
+}
+
+export async function directusGetUserPlanInfo(
+  ownerId: string,
+  userToken?: string
+): Promise<{ plan: PlanTier; monthlyLeadLimitOverride: number | null }> {
+  const { adminToken } = getConfig();
+  const auth = adminToken ? { useAdmin: true as const } : userToken ? { token: userToken } : null;
+  if (!auth) {
+    return { plan: 'free', monthlyLeadLimitOverride: null };
+  }
+
+  const paths = adminToken
+    ? [
+        `/users/${encodeURIComponent(ownerId)}?fields=id,plan,monthly_lead_limit_override`,
+        `/users/${encodeURIComponent(ownerId)}?fields=id,plan`,
+      ]
+    : [
+        '/users/me?fields=id,plan,monthly_lead_limit_override',
+        '/users/me?fields=id,plan',
+      ];
+
+  for (const reqPath of paths) {
+    try {
+      const row = await directusRequest<{
+        plan?: unknown;
+        monthly_lead_limit_override?: unknown;
+      }>(reqPath, auth);
+      const overrideNum = toSafeNumber(row?.monthly_lead_limit_override, 0);
+      return {
+        plan: normalizePlanTier(row?.plan),
+        monthlyLeadLimitOverride: overrideNum > 0 ? overrideNum : null,
+      };
+    } catch (err) {
+      const status = (err as { status?: number })?.status;
+      if (status !== 400 && status !== 403 && status !== 404) {
+        break;
+      }
+    }
+  }
+
+  return { plan: 'free', monthlyLeadLimitOverride: null };
+}
+
+export async function directusGetAccountUsage(
+  ownerId: string,
+  userToken?: string,
+  knownPlan?: string
+): Promise<AccountUsageSummary> {
+  const { adminToken } = getConfig();
+  const auth = adminToken
+    ? { useAdmin: true as const }
+    : userToken
+      ? { token: userToken }
+      : { useAdmin: true as const };
+
+  const [planInfo, allLeads, allCampaigns, allTokens, segmentsResult] = await Promise.all([
+    directusGetUserPlanInfo(ownerId, userToken).catch(() => ({
+      plan: normalizePlanTier(knownPlan),
+      monthlyLeadLimitOverride: null,
+    })),
+    directusRequest<Array<{ id?: string; date_created?: string; scraped_at?: string }>>(
+      `/items/leads?${new URLSearchParams({
+        'filter[owner_id][_eq]': ownerId,
+        fields: 'id,date_created,scraped_at',
+        limit: '-1',
+      }).toString()}`,
+      auth
+    ).catch(async () => {
+      const fallbackRows = await directusRequest<
+        Array<{ id?: string; date_created?: string; scraped_at?: string }>
+      >(
+        `/items/leads?${new URLSearchParams({
+          'filter[owner_id][_eq]': ownerId,
+          fields: 'id,scraped_at',
+          limit: '1000',
+        }).toString()}`,
+        auth
+      ).catch(() => []);
+      return Array.isArray(fallbackRows) ? fallbackRows : [];
+    }),
+    directusRequest<Array<{ id?: string }>>(
+      `/items/scrape_campaigns?${new URLSearchParams({
+        'filter[owner_id][_eq]': ownerId,
+        fields: 'id',
+        limit: '-1',
+      }).toString()}`,
+      auth
+    ).catch(() => []),
+    directusRequest<Array<{ id?: string; is_active?: boolean }>>(
+      `/items/extension_tokens?${new URLSearchParams({
+        'filter[owner_id][_eq]': ownerId,
+        fields: 'id,is_active',
+        limit: '100',
+      }).toString()}`,
+      auth
+    ).catch(() => []),
+    directusRequest<Array<{ id?: string }>>(
+      `/items/saved_segments?${new URLSearchParams({
+        'filter[owner_id][_eq]': ownerId,
+        fields: 'id',
+        limit: '100',
+      }).toString()}`,
+      auth
+    ).catch(() => []),
+  ]);
+
+  const { startMs } = getMonthWindow();
+  const safeLeads = Array.isArray(allLeads) ? allLeads : [];
+  let leadsThisMonth = 0;
+  for (const row of safeLeads) {
+    const ts = Date.parse(row?.date_created || row?.scraped_at || '');
+    if (!Number.isNaN(ts) && ts >= startMs) {
+      leadsThisMonth += 1;
+    }
+  }
+
+  const activeTokens = Array.isArray(allTokens)
+    ? allTokens.filter((t) => t && t.is_active !== false).length
+    : 0;
+
+  return buildAccountUsageSummary({
+    plan: planInfo.plan || knownPlan,
+    monthlyLeadLimitOverride: planInfo.monthlyLeadLimitOverride,
+    leadsThisMonth,
+    totalLeads: safeLeads.length,
+    campaignsCount: Array.isArray(allCampaigns) ? allCampaigns.length : 0,
+    activeTokens,
+    savedViewsCount: Array.isArray(segmentsResult) ? segmentsResult.length : 0,
+  });
+}
+
+export async function directusGetExtensionEntitlements(
+  tokenHash: string
+): Promise<ExtensionEntitlements> {
+  const { adminToken } = getConfig();
+  if (!adminToken) {
+    throw new Error('Cloud sync service is not fully configured on the server.');
+  }
+
+  const tokenQuery = new URLSearchParams({
+    'filter[token_hash][_eq]': tokenHash,
+    'filter[is_active][_eq]': 'true',
+    limit: '1',
+  });
+  const matchedTokens = await directusRequest<
+    Array<ExtensionTokenRecord & { owner_id: unknown }>
+  >(`/items/extension_tokens?${tokenQuery.toString()}`, { useAdmin: true });
+
+  const rawTokenRecord = Array.isArray(matchedTokens) ? matchedTokens[0] : undefined;
+  if (!rawTokenRecord) {
+    const err = new Error('Invalid or revoked extension sync token.') as Error & {
+      status?: number;
+    };
+    err.status = 401;
+    throw err;
+  }
+
+  const tokenRecord = normalizeTokenRecord(rawTokenRecord);
+  const usage = await directusGetAccountUsage(tokenRecord.owner_id);
+  const canCollect = usage.remaining_leads_this_month > 0;
+
+  return {
+    ok: true,
+    plan: usage.plan,
+    plan_label: usage.plan_label,
+    limits: usage.limits,
+    leads_this_month: usage.leads_this_month,
+    remaining_leads_this_month: usage.remaining_leads_this_month,
+    active_tokens: usage.active_tokens,
+    can_collect: canCollect,
+    month_resets_at: usage.month_resets_at,
+    message: canCollect
+      ? undefined
+      : `Monthly limit reached (${usage.leads_this_month}/${usage.limits.monthlyLeads} leads on ${usage.plan_label} plan).`,
   };
 }
 
@@ -392,7 +598,7 @@ export async function directusListLeads(
   const query = new URLSearchParams({
     'filter[owner_id][_eq]': ownerId,
     sort: '-date_created',
-    limit: '250',
+    limit: '500',
   });
   if (campaignId && isValidId(campaignId)) {
     query.set('filter[campaign_id][_eq]', campaignId);
@@ -491,6 +697,312 @@ export async function directusDeleteLead(
     method: 'DELETE',
     ...getServiceAuth(userToken),
   });
+}
+
+export async function directusBulkUpdateLeads(
+  ownerId: string,
+  userToken: string,
+  leadIds: string[],
+  patch: { lead_status?: LeadStatus; add_tag?: string; remove_tag?: string }
+): Promise<LeadRecord[]> {
+  const validIds = leadIds.filter((id) => isValidId(id));
+  if (validIds.length === 0) return [];
+
+  const auth = getServiceAuth(userToken);
+  const ownedLeads: LeadRecord[] = [];
+  for (let i = 0; i < validIds.length; i += 50) {
+    const batch = validIds.slice(i, i + 50);
+    const query = new URLSearchParams({
+      'filter[owner_id][_eq]': ownerId,
+      'filter[id][_in]': batch.join(','),
+      limit: String(batch.length),
+    });
+    const rows = await directusRequest<LeadRecord[]>(`/items/leads?${query.toString()}`, {
+      ...auth,
+    });
+    if (Array.isArray(rows)) ownedLeads.push(...rows);
+  }
+
+  const updated: LeadRecord[] = [];
+  for (const lead of ownedLeads) {
+    const body: { lead_status?: LeadStatus; tags?: string[] } = {};
+    if (patch.lead_status) {
+      body.lead_status = patch.lead_status;
+    }
+    if (patch.add_tag || patch.remove_tag) {
+      let nextTags = Array.isArray(lead.tags) ? [...lead.tags] : [];
+      if (patch.add_tag) {
+        const exists = nextTags.some(
+          (t) => t.toLowerCase() === patch.add_tag!.toLowerCase()
+        );
+        if (!exists) nextTags.push(patch.add_tag);
+      }
+      if (patch.remove_tag) {
+        const rm = patch.remove_tag.toLowerCase();
+        nextTags = nextTags.filter((t) => t.toLowerCase() !== rm);
+      }
+      body.tags = nextTags.slice(0, 15);
+    }
+
+    const saved = await directusRequest<LeadRecord>(
+      `/items/leads/${encodeURIComponent(lead.id)}`,
+      {
+        method: 'PATCH',
+        ...auth,
+        body,
+      }
+    );
+    updated.push({
+      ...saved,
+      emails: Array.isArray(saved.emails) ? saved.emails : [],
+      social_links: Array.isArray(saved.social_links) ? saved.social_links : [],
+      tags: Array.isArray(saved.tags) ? saved.tags : [],
+    });
+  }
+
+  return updated;
+}
+
+export async function directusBulkDeleteLeads(
+  ownerId: string,
+  userToken: string,
+  leadIds: string[]
+): Promise<number> {
+  const validIds = leadIds.filter((id) => isValidId(id));
+  if (validIds.length === 0) return 0;
+
+  const auth = getServiceAuth(userToken);
+  const ownedIds: string[] = [];
+  for (let i = 0; i < validIds.length; i += 50) {
+    const batch = validIds.slice(i, i + 50);
+    const query = new URLSearchParams({
+      'filter[owner_id][_eq]': ownerId,
+      'filter[id][_in]': batch.join(','),
+      fields: 'id',
+      limit: String(batch.length),
+    });
+    const rows = await directusRequest<Array<{ id: string }>>(
+      `/items/leads?${query.toString()}`,
+      { ...auth }
+    );
+    if (Array.isArray(rows)) {
+      for (const r of rows) {
+        if (r?.id) ownedIds.push(r.id);
+      }
+    }
+  }
+
+  let removed = 0;
+  for (const id of ownedIds) {
+    await directusRequest(`/items/leads/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      ...auth,
+    });
+    removed += 1;
+  }
+  return removed;
+}
+
+export async function directusDeduplicateLeads(
+  ownerId: string,
+  userToken: string
+): Promise<{
+  mergedGroups: number;
+  removedCount: number;
+  remainingCount: number;
+}> {
+  const auth = getServiceAuth(userToken);
+  const query = new URLSearchParams({
+    'filter[owner_id][_eq]': ownerId,
+    limit: '1000',
+  });
+  const rows = await directusRequest<LeadRecord[]>(`/items/leads?${query.toString()}`, {
+    ...auth,
+  });
+  const ownerLeads = Array.isArray(rows)
+    ? rows.map((item) => ({
+        ...item,
+        emails: Array.isArray(item.emails) ? item.emails : [],
+        social_links: Array.isArray(item.social_links) ? item.social_links : [],
+        tags: Array.isArray(item.tags) ? item.tags : [],
+      }))
+    : [];
+
+  const clusters = findDuplicateLeadClusters(ownerLeads);
+  let removedCount = 0;
+
+  for (const cluster of clusters) {
+    const primary = cluster[0];
+    let working: LeadRecord = { ...primary };
+
+    for (let i = 1; i < cluster.length; i++) {
+      const dup = cluster[i];
+      const merged = mergeLeadDataNonDestructive(working, dup, {
+        preserveCampaignId: true,
+        mergeCrmFields: true,
+      });
+      working = { ...working, ...merged };
+    }
+
+    await directusRequest(`/items/leads/${encodeURIComponent(primary.id)}`, {
+      method: 'PATCH',
+      ...auth,
+      body: {
+        business_name: working.business_name,
+        category: working.category,
+        phone: working.phone,
+        website: working.website,
+        website_host: working.website_host,
+        address: working.address,
+        city: working.city,
+        country: working.country,
+        google_maps_url: working.google_maps_url,
+        maps_url_key: working.maps_url_key,
+        rating: working.rating,
+        reviews_count: working.reviews_count,
+        opening_hours: working.opening_hours,
+        description: working.description,
+        keyword: working.keyword,
+        website_page_title: working.website_page_title,
+        website_description: working.website_description,
+        emails: working.emails,
+        primary_email: working.primary_email,
+        social_links: working.social_links,
+        instagram_url: working.instagram_url,
+        linkedin_url: working.linkedin_url,
+        facebook_url: working.facebook_url,
+        youtube_url: working.youtube_url,
+        tiktok_url: working.tiktok_url,
+        twitter_url: working.twitter_url,
+        website_status: working.website_status,
+        website_error: working.website_error,
+        website_checked_at: working.website_checked_at,
+        lead_status: working.lead_status,
+        tags: working.tags,
+        notes: working.notes,
+      },
+    });
+
+    for (let i = 1; i < cluster.length; i++) {
+      await directusRequest(`/items/leads/${encodeURIComponent(cluster[i].id)}`, {
+        method: 'DELETE',
+        ...auth,
+      });
+      removedCount += 1;
+    }
+  }
+
+  return {
+    mergedGroups: clusters.length,
+    removedCount,
+    remainingCount: Math.max(0, ownerLeads.length - removedCount),
+  };
+}
+
+function normalizeSegmentRecord(raw: unknown, ownerId: string): SavedSegmentRecord {
+  const obj =
+    raw && typeof raw === 'object' && !Array.isArray(raw)
+      ? (raw as Record<string, unknown>)
+      : {};
+  return {
+    id: toSafeString(obj.id, crypto.randomUUID()),
+    owner_id: toSafeString(obj.owner_id, ownerId),
+    name: toSafeString(obj.name, 'Saved View'),
+    filters:
+      obj.filters && typeof obj.filters === 'object' && !Array.isArray(obj.filters)
+        ? (obj.filters as SavedSegmentFilters)
+        : {},
+    date_created: toSafeIsoOrNull(obj.date_created) ?? new Date().toISOString(),
+  };
+}
+
+export async function directusListSegments(
+  ownerId: string,
+  userToken: string
+): Promise<{ data: SavedSegmentRecord[]; cloudBacked: boolean }> {
+  const query = new URLSearchParams({
+    'filter[owner_id][_eq]': ownerId,
+    sort: '-date_created',
+    limit: '50',
+  });
+  try {
+    const rows = await directusRequest<unknown[]>(
+      `/items/saved_segments?${query.toString()}`,
+      { ...getServiceAuth(userToken) }
+    );
+    if (!Array.isArray(rows)) return { data: [], cloudBacked: true };
+    return {
+      data: rows.map((row) => normalizeSegmentRecord(row, ownerId)),
+      cloudBacked: true,
+    };
+  } catch (err) {
+    const status = (err as { status?: number })?.status;
+    if (status === 400 || status === 403 || status === 404) {
+      return { data: [], cloudBacked: false };
+    }
+    throw err;
+  }
+}
+
+export async function directusCreateSegment(
+  ownerId: string,
+  userToken: string,
+  input: { name: string; filters: SavedSegmentFilters }
+): Promise<{ data: SavedSegmentRecord | null; cloudBacked: boolean }> {
+  try {
+    const created = await directusRequest<unknown>('/items/saved_segments', {
+      method: 'POST',
+      ...getServiceAuth(userToken),
+      body: {
+        owner_id: ownerId,
+        name: input.name,
+        filters: input.filters,
+      },
+    });
+    return {
+      data: normalizeSegmentRecord(created, ownerId),
+      cloudBacked: true,
+    };
+  } catch (err) {
+    const status = (err as { status?: number })?.status;
+    if (status === 400 || status === 403 || status === 404) {
+      return { data: null, cloudBacked: false };
+    }
+    throw err;
+  }
+}
+
+export async function directusDeleteSegment(
+  ownerId: string,
+  userToken: string,
+  segmentId: string
+): Promise<{ ok: boolean; cloudBacked: boolean }> {
+  if (!isValidId(segmentId)) throw new Error('Invalid segment ID.');
+  try {
+    const query = new URLSearchParams({
+      'filter[id][_eq]': segmentId,
+      'filter[owner_id][_eq]': ownerId,
+      limit: '1',
+    });
+    const rows = await directusRequest<unknown[]>(
+      `/items/saved_segments?${query.toString()}`,
+      { ...getServiceAuth(userToken) }
+    );
+    if (!Array.isArray(rows) || !rows.length) {
+      return { ok: false, cloudBacked: true };
+    }
+    await directusRequest(`/items/saved_segments/${encodeURIComponent(segmentId)}`, {
+      method: 'DELETE',
+      ...getServiceAuth(userToken),
+    });
+    return { ok: true, cloudBacked: true };
+  } catch (err) {
+    const status = (err as { status?: number })?.status;
+    if (status === 400 || status === 403 || status === 404) {
+      return { ok: false, cloudBacked: false };
+    }
+    throw err;
+  }
 }
 
 export async function directusListTokens(
@@ -638,6 +1150,8 @@ export async function directusIngestExtensionBatch(params: {
   receivedCount: number;
   insertedCount: number;
   updatedCount: number;
+  quotaSkippedCount: number;
+  usage: AccountUsageSummary;
 }> {
   const { adminToken } = getConfig();
   if (!adminToken) {
@@ -664,6 +1178,8 @@ export async function directusIngestExtensionBatch(params: {
 
   const tokenRecord = normalizeTokenRecord(rawTokenRecord);
   const ownerId = tokenRecord.owner_id;
+  const usageBefore = await directusGetAccountUsage(ownerId);
+  const remainingMonthlyQuota = usageBefore.remaining_leads_this_month;
 
   // Find or create campaign by name for this owner
   const campQuery = new URLSearchParams({
@@ -677,7 +1193,14 @@ export async function directusIngestExtensionBatch(params: {
   );
 
   let campaign = existingCamps[0];
+  let createdNewCampaign = false;
   if (!campaign) {
+    if (usageBefore.campaigns_count >= usageBefore.limits.maxCampaigns) {
+      throw createQuotaError(
+        `Campaign limit reached (${usageBefore.campaigns_count}/${usageBefore.limits.maxCampaigns} on ${usageBefore.plan_label} plan). Delete an old campaign or upgrade in MapLead Cloud.`,
+        402
+      );
+    }
     campaign = await directusRequest<ScrapeCampaign>('/items/scrape_campaigns', {
       method: 'POST',
       useAdmin: true,
@@ -691,19 +1214,62 @@ export async function directusIngestExtensionBatch(params: {
         status: 'active',
       },
     });
+    createdNewCampaign = true;
   }
 
   let insertedCount = 0;
   let updatedCount = 0;
+  let quotaSkippedCount = 0;
   let newEnriched = 0;
+
+  // Preload owner's existing leads for fast, accurate cross-campaign deduplication
+  // across maps_url_key, normalized phone digits, and non-generic website_host
+  const existingKeyIndex = new Map<string, LeadRecord>();
+  try {
+    const existingQuery = new URLSearchParams({
+      'filter[owner_id][_eq]': ownerId,
+      limit: '1000',
+    });
+    const existingRows = await directusRequest<LeadRecord[]>(
+      `/items/leads?${existingQuery.toString()}`,
+      { useAdmin: true }
+    );
+    if (Array.isArray(existingRows)) {
+      for (const row of existingRows) {
+        if (!row || typeof row !== 'object') continue;
+        const normalizedRow: LeadRecord = {
+          ...row,
+          emails: Array.isArray(row.emails) ? row.emails : [],
+          social_links: Array.isArray(row.social_links) ? row.social_links : [],
+          tags: Array.isArray(row.tags) ? row.tags : [],
+        };
+        for (const k of getLeadDedupeKeys(normalizedRow)) {
+          if (!existingKeyIndex.has(k)) {
+            existingKeyIndex.set(k, normalizedRow);
+          }
+        }
+      }
+    }
+  } catch {
+    // Fallback to per-record lookup below if index preload fails
+  }
 
   for (const lead of params.leads) {
     const hasEnrichment = Boolean(
       lead.primary_email || lead.social_links.length > 0
     );
 
+    const incomingKeys = getLeadDedupeKeys(lead);
     let existingLead: LeadRecord | undefined;
-    if (lead.maps_url_key) {
+    for (const k of incomingKeys) {
+      const hit = existingKeyIndex.get(k);
+      if (hit) {
+        existingLead = hit;
+        break;
+      }
+    }
+
+    if (!existingLead && lead.maps_url_key) {
       const dupQuery = new URLSearchParams({
         'filter[owner_id][_eq]': ownerId,
         'filter[maps_url_key][_eq]': lead.maps_url_key,
@@ -729,11 +1295,11 @@ export async function directusIngestExtensionBatch(params: {
       existingLead = dups[0];
     }
 
-    if (!existingLead && !lead.maps_url_key && lead.category === 'Web Contact' && lead.website_host) {
+    const hostKey = normalizeHostKey(lead.website_host);
+    if (!existingLead && hostKey) {
       const hostQuery = new URLSearchParams({
         'filter[owner_id][_eq]': ownerId,
         'filter[website_host][_eq]': lead.website_host,
-        'filter[category][_eq]': 'Web Contact',
         limit: '1',
       });
       const dups = await directusRequest<LeadRecord[]>(
@@ -743,48 +1309,29 @@ export async function directusIngestExtensionBatch(params: {
       existingLead = dups[0];
     }
 
-    if (!existingLead && !lead.maps_url_key && lead.primary_email) {
-      const emailQuery = new URLSearchParams({
-        'filter[owner_id][_eq]': ownerId,
-        'filter[primary_email][_eq]': lead.primary_email,
-        limit: '1',
-      });
-      if (lead.category !== 'Web Contact' && lead.business_name) {
-        emailQuery.set('filter[business_name][_eq]', lead.business_name);
-      }
-      const dups = await directusRequest<LeadRecord[]>(
-        `/items/leads?${emailQuery.toString()}`,
-        { useAdmin: true }
-      );
-      existingLead = dups[0];
-    }
-
-    if (!existingLead && !lead.maps_url_key && lead.business_name && lead.website) {
-      const listRowQuery = new URLSearchParams({
-        'filter[owner_id][_eq]': ownerId,
-        'filter[business_name][_eq]': lead.business_name,
-        'filter[website][_eq]': lead.website,
-        limit: '1',
-      });
-      const dups = await directusRequest<LeadRecord[]>(
-        `/items/leads?${listRowQuery.toString()}`,
-        { useAdmin: true }
-      );
-      existingLead = dups[0];
-    }
-
     if (existingLead) {
+      // Smart non-destructive merge: enriches existing record while preserving
+      // user-authored CRM status, tags, notes, and any earlier website enrichment
+      const mergedPatch = mergeLeadDataNonDestructive(existingLead, lead, {
+        preserveCampaignId: true,
+        mergeCrmFields: false,
+      });
       await directusRequest(`/items/leads/${encodeURIComponent(existingLead.id)}`, {
         method: 'PATCH',
         useAdmin: true,
-        body: {
-          ...lead,
-          campaign_id: campaign.id,
-        },
+        body: mergedPatch,
       });
+      const updatedInMem: LeadRecord = { ...existingLead, ...mergedPatch };
+      for (const k of getLeadDedupeKeys(updatedInMem)) {
+        existingKeyIndex.set(k, updatedInMem);
+      }
       updatedCount += 1;
     } else {
-      await directusRequest('/items/leads', {
+      if (insertedCount >= remainingMonthlyQuota) {
+        quotaSkippedCount += 1;
+        continue;
+      }
+      const created = await directusRequest<LeadRecord>('/items/leads', {
         method: 'POST',
         useAdmin: true,
         body: {
@@ -796,9 +1343,27 @@ export async function directusIngestExtensionBatch(params: {
           notes: '',
         },
       });
+      if (created && created.id) {
+        const createdNorm: LeadRecord = {
+          ...created,
+          emails: Array.isArray(created.emails) ? created.emails : [],
+          social_links: Array.isArray(created.social_links) ? created.social_links : [],
+          tags: Array.isArray(created.tags) ? created.tags : [],
+        };
+        for (const k of getLeadDedupeKeys(createdNorm)) {
+          existingKeyIndex.set(k, createdNorm);
+        }
+      }
       insertedCount += 1;
       if (hasEnrichment) newEnriched += 1;
     }
+  }
+
+  if (insertedCount === 0 && updatedCount === 0 && quotaSkippedCount > 0) {
+    throw createQuotaError(
+      `Monthly lead quota reached (${usageBefore.leads_this_month}/${usageBefore.limits.monthlyLeads} leads on ${usageBefore.plan_label} plan). Upgrade your plan in MapLead Cloud to sync more leads.`,
+      402
+    );
   }
 
   const mergedKeywords = Array.from(
@@ -822,7 +1387,7 @@ export async function directusIngestExtensionBatch(params: {
       useAdmin: true,
       body: {
         last_used_at: new Date().toISOString(),
-        total_synced: (tokenRecord.total_synced || 0) + params.leads.length,
+        total_synced: (tokenRecord.total_synced || 0) + insertedCount + updatedCount,
       },
     }
   );
@@ -843,10 +1408,22 @@ export async function directusIngestExtensionBatch(params: {
     // sync_logs is optional if not yet created in Directus
   });
 
+  const usageAfter = buildAccountUsageSummary({
+    plan: usageBefore.plan,
+    monthlyLeadLimitOverride: usageBefore.limits.monthlyLeads,
+    leadsThisMonth: usageBefore.leads_this_month + insertedCount,
+    totalLeads: usageBefore.total_leads + insertedCount,
+    campaignsCount: usageBefore.campaigns_count + (createdNewCampaign ? 1 : 0),
+    activeTokens: usageBefore.active_tokens,
+    savedViewsCount: usageBefore.saved_views_count,
+  });
+
   return {
     campaignId: campaign.id,
     receivedCount: params.leads.length,
     insertedCount,
     updatedCount,
+    quotaSkippedCount,
+    usage: usageAfter,
   };
 }

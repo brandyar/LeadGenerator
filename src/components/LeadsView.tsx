@@ -1,40 +1,77 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
+  Bookmark,
   Download,
   ExternalLink,
+  GitMerge,
   Mail,
   Plus,
   Search,
+  SlidersHorizontal,
   Star,
+  Tag,
+  Trash2,
   X,
 } from 'lucide-react';
 import type {
+  AccountUsageSummary,
   ExtensionSyncLeadInput,
   LeadRecord,
+  LeadSortKey,
   LeadStatus,
+  OpportunitySignalId,
+  RatingRangeFilter,
+  SavedSegmentFilters,
+  SavedSegmentRecord,
   ScrapeCampaign,
 } from '../types';
+import { LEAD_STATUS_META, safeHref } from '../lib/api';
 import {
-  exportLeadsToCsv,
-  LEAD_STATUS_META,
-  safeHref,
-} from '../lib/api';
+  evaluateLeadIntelligence,
+  findDuplicateLeadClusters,
+  type LeadIntelligence,
+  matchesSegmentFilters,
+} from '../lib/leadIntelligence';
+import { useI18n } from '../lib/i18n';
 
 interface LeadsViewProps {
   leads: LeadRecord[];
   campaigns: ScrapeCampaign[];
+  segments: SavedSegmentRecord[];
+  accountUsage: AccountUsageSummary | null;
   selectedCampaignId: string;
   onSelectCampaign: (campaignId: string) => void;
   loading: boolean;
   onSelectLead: (lead: LeadRecord) => void;
   onUpdateStatus: (leadId: string, status: LeadStatus) => Promise<void>;
+  onBulkUpdateLeads: (payload: {
+    lead_ids: string[];
+    lead_status?: LeadStatus;
+    add_tag?: string;
+    remove_tag?: string;
+  }) => Promise<void>;
+  onBulkDeleteLeads: (leadIds: string[]) => Promise<void>;
+  onDeduplicateLeads: () => Promise<void>;
+  onSaveSegment: (name: string, filters: SavedSegmentFilters) => Promise<void>;
+  onDeleteSegment: (segmentId: string) => Promise<void>;
+  onExportLeads: (leadIds: string[], filenamePrefix?: string) => Promise<void>;
   onCreateLead: (
     payload: ExtensionSyncLeadInput & { campaign_id?: string | null; notes?: string }
   ) => Promise<void>;
   onGoToExtension: () => void;
 }
 
-type QuickFilter = 'all' | 'has_email' | 'has_social' | 'new' | 'contacted';
+const SIGNAL_TAB_IDS: Array<OpportunitySignalId | 'all'> = [
+  'all',
+  'no_website',
+  'low_reputation',
+  'missing_socials',
+  'verified_email',
+  'multi_channel',
+];
 
 function extractSocialBadges(lead: LeadRecord): Array<{ label: string; url: string }> {
   const candidates: Array<{ label: string; raw: string }> = [
@@ -56,19 +93,55 @@ function extractSocialBadges(lead: LeadRecord): Array<{ label: string; url: stri
 export function LeadsView({
   leads,
   campaigns,
+  segments,
+  accountUsage,
   selectedCampaignId,
   onSelectCampaign,
   loading,
   onSelectLead,
   onUpdateStatus,
+  onBulkUpdateLeads,
+  onBulkDeleteLeads,
+  onDeduplicateLeads,
+  onSaveSegment,
+  onDeleteSegment,
+  onExportLeads,
   onCreateLead,
   onGoToExtension,
 }: LeadsViewProps) {
+  const { t, getLeadStatusLabel, getSignalMeta, getPlanLabel } = useI18n();
+  // Multi-criteria filters & sorting
   const [search, setSearch] = useState('');
-  const [quickFilter, setQuickFilter] = useState<QuickFilter>('all');
-  const [showAddModal, setShowAddModal] = useState(false);
+  const [signalFilter, setSignalFilter] = useState<OpportunitySignalId | 'all'>('all');
+  const [statusFilter, setStatusFilter] = useState<LeadStatus | 'all'>('all');
+  const [cityFilter, setCityFilter] = useState<string>('all');
+  const [tagFilter, setTagFilter] = useState<string>('all');
+  const [ratingFilter, setRatingFilter] = useState<RatingRangeFilter>('all');
+  const [hasEmailOnly, setHasEmailOnly] = useState(false);
+  const [hasWebsiteOnly, setHasWebsiteOnly] = useState(false);
+  const [hasPhoneOnly, setHasPhoneOnly] = useState(false);
+  const [sortBy, setSortBy] = useState<LeadSortKey>('score_desc');
+  const [showAdvancedFilters, setShowAdvancedFilters] = useState(false);
 
-  // Add lead form state
+  // Saved segments UI state
+  const [activeSegmentId, setActiveSegmentId] = useState<string | null>(null);
+  const [showSaveViewInput, setShowSaveViewInput] = useState(false);
+  const [newSegmentName, setNewSegmentName] = useState('');
+  const [savingSegment, setSavingSegment] = useState(false);
+
+  // Multi-row bulk selection & actions state
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [bulkStageValue, setBulkStageValue] = useState<LeadStatus | ''>('');
+  const [bulkTagInput, setBulkTagInput] = useState('');
+  const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
+
+  // Deduplication & export UI state
+  const [deduping, setDeduping] = useState(false);
+  const [exportingCsv, setExportingCsv] = useState(false);
+
+  // Add lead modal state
+  const [showAddModal, setShowAddModal] = useState(false);
   const [businessName, setBusinessName] = useState('');
   const [category, setCategory] = useState('');
   const [phone, setPhone] = useState('');
@@ -82,41 +155,355 @@ export function LeadsView({
   const [savingLead, setSavingLead] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
-  const metrics = useMemo(() => {
-    const total = leads.length;
-    const withEmail = leads.filter((l) => Boolean(l.primary_email)).length;
-    const withSocial = leads.filter((l) => extractSocialBadges(l).length > 0).length;
-    const enriched = leads.filter((l) => l.website_status === 'complete').length;
-    const enrichRate = total > 0 ? Math.round((enriched / total) * 100) : 0;
-    return { total, withEmail, withSocial, enriched, enrichRate };
+  // Precompute intelligence for every lead once per leads update
+  const intelligenceById = useMemo(() => {
+    const map = new Map<string, LeadIntelligence>();
+    for (const lead of leads) {
+      map.set(lead.id, evaluateLeadIntelligence(lead));
+    }
+    return map;
   }, [leads]);
 
-  const filteredLeads = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return leads.filter((lead) => {
-      if (quickFilter === 'has_email' && !lead.primary_email) return false;
-      if (quickFilter === 'has_social' && extractSocialBadges(lead).length === 0) return false;
-      if (quickFilter === 'new' && lead.lead_status !== 'new') return false;
-      if (
-        quickFilter === 'contacted' &&
-        !['contacted', 'replied', 'won'].includes(lead.lead_status)
-      ) {
-        return false;
-      }
+  // Detect duplicate clusters across loaded leads
+  const duplicateInfo = useMemo(() => {
+    const clusters = findDuplicateLeadClusters(leads);
+    const extraCount = clusters.reduce((sum, c) => sum + (c.length - 1), 0);
+    return { clusterCount: clusters.length, extraCount };
+  }, [leads]);
 
-      if (!q) return true;
-      return (
-        lead.business_name.toLowerCase().includes(q) ||
-        lead.category.toLowerCase().includes(q) ||
-        lead.primary_email.toLowerCase().includes(q) ||
-        lead.phone.toLowerCase().includes(q) ||
-        lead.city.toLowerCase().includes(q) ||
-        lead.country.toLowerCase().includes(q) ||
-        lead.keyword.toLowerCase().includes(q) ||
-        lead.website.toLowerCase().includes(q)
-      );
+  // Prune selected IDs if leads list shrinks (e.g. after delete or dedupe)
+  useEffect(() => {
+    const validIds = new Set(leads.map((l) => l.id));
+    setSelectedIds((prev) => {
+      if (prev.size === 0) return prev;
+      let changed = false;
+      const next = new Set<string>();
+      for (const id of prev) {
+        if (validIds.has(id)) next.add(id);
+        else changed = true;
+      }
+      return changed ? next : prev;
     });
-  }, [leads, search, quickFilter]);
+  }, [leads]);
+
+  // Dynamically populate city & tag dropdown options from user's leads
+  const availableCities = useMemo(() => {
+    const set = new Set<string>();
+    for (const lead of leads) {
+      if (lead.city && lead.city.trim()) set.add(lead.city.trim());
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [leads]);
+
+  const availableTags = useMemo(() => {
+    const set = new Set<string>();
+    for (const lead of leads) {
+      for (const t of lead.tags || []) {
+        if (t && t.trim()) set.add(t.trim());
+      }
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [leads]);
+
+  // KPI metrics + signal counts
+  const metrics = useMemo(() => {
+    const total = leads.length;
+    let withEmail = 0;
+    let highScore = 0;
+    let scoreSum = 0;
+    const signalCounts: Record<OpportunitySignalId, number> = {
+      no_website: 0,
+      low_reputation: 0,
+      missing_socials: 0,
+      verified_email: 0,
+      multi_channel: 0,
+    };
+
+    for (const lead of leads) {
+      const intel = intelligenceById.get(lead.id)!;
+      scoreSum += intel.score;
+      if (intel.score >= 70) highScore += 1;
+      if (lead.primary_email) withEmail += 1;
+      for (const sig of intel.signals) {
+        signalCounts[sig] += 1;
+      }
+    }
+
+    const avgScore = total > 0 ? Math.round(scoreSum / total) : 0;
+    const emailRate = total > 0 ? Math.round((withEmail / total) * 100) : 0;
+    return {
+      total,
+      withEmail,
+      emailRate,
+      highScore,
+      avgScore,
+      signalCounts,
+    };
+  }, [leads, intelligenceById]);
+
+  const currentFilters: SavedSegmentFilters = useMemo(
+    () => ({
+      search: search.trim() || undefined,
+      campaignId: selectedCampaignId !== 'all' ? selectedCampaignId : undefined,
+      status: statusFilter !== 'all' ? statusFilter : undefined,
+      signal: signalFilter !== 'all' ? signalFilter : undefined,
+      hasEmail: hasEmailOnly || undefined,
+      hasWebsite: hasWebsiteOnly || undefined,
+      hasPhone: hasPhoneOnly || undefined,
+      city: cityFilter !== 'all' ? cityFilter : undefined,
+      tag: tagFilter !== 'all' ? tagFilter : undefined,
+      ratingFilter: ratingFilter !== 'all' ? ratingFilter : undefined,
+      sortBy,
+    }),
+    [
+      search,
+      selectedCampaignId,
+      statusFilter,
+      signalFilter,
+      hasEmailOnly,
+      hasWebsiteOnly,
+      hasPhoneOnly,
+      cityFilter,
+      tagFilter,
+      ratingFilter,
+      sortBy,
+    ]
+  );
+
+  const activeAdvancedCount = useMemo(() => {
+    let count = 0;
+    if (statusFilter !== 'all') count += 1;
+    if (cityFilter !== 'all') count += 1;
+    if (tagFilter !== 'all') count += 1;
+    if (ratingFilter !== 'all') count += 1;
+    if (hasEmailOnly) count += 1;
+    if (hasWebsiteOnly) count += 1;
+    if (hasPhoneOnly) count += 1;
+    return count;
+  }, [
+    statusFilter,
+    cityFilter,
+    tagFilter,
+    ratingFilter,
+    hasEmailOnly,
+    hasWebsiteOnly,
+    hasPhoneOnly,
+  ]);
+
+  const hasAnyFilter =
+    activeAdvancedCount > 0 ||
+    signalFilter !== 'all' ||
+    Boolean(search.trim()) ||
+    selectedCampaignId !== 'all';
+
+  const filteredLeads = useMemo(() => {
+    const matched = leads.filter((lead) => {
+      const intel = intelligenceById.get(lead.id)!;
+      return matchesSegmentFilters(lead, intel, currentFilters);
+    });
+
+    const sorted = [...matched];
+    sorted.sort((a, b) => {
+      const intelA = intelligenceById.get(a.id)!;
+      const intelB = intelligenceById.get(b.id)!;
+
+      if (sortBy === 'score_desc') {
+        if (intelB.score !== intelA.score) return intelB.score - intelA.score;
+        return (b.reviews_count ?? 0) - (a.reviews_count ?? 0);
+      }
+      if (sortBy === 'score_asc') {
+        if (intelA.score !== intelB.score) return intelA.score - intelB.score;
+        return a.business_name.localeCompare(b.business_name);
+      }
+      if (sortBy === 'rating_desc') {
+        const ra = a.rating ?? -1;
+        const rb = b.rating ?? -1;
+        if (rb !== ra) return rb - ra;
+        return (b.reviews_count ?? 0) - (a.reviews_count ?? 0);
+      }
+      if (sortBy === 'reviews_desc') {
+        return (b.reviews_count ?? -1) - (a.reviews_count ?? -1);
+      }
+      if (sortBy === 'name_asc') {
+        return a.business_name.localeCompare(b.business_name);
+      }
+      // newest
+      const ta = Date.parse(a.date_created || a.scraped_at || '') || 0;
+      const tb = Date.parse(b.date_created || b.scraped_at || '') || 0;
+      return tb - ta;
+    });
+
+    return sorted;
+  }, [leads, intelligenceById, currentFilters, sortBy]);
+
+  const allFilteredSelected =
+    filteredLeads.length > 0 && filteredLeads.every((l) => selectedIds.has(l.id));
+
+  function clearAllFilters() {
+    setSearch('');
+    setSignalFilter('all');
+    setStatusFilter('all');
+    setCityFilter('all');
+    setTagFilter('all');
+    setRatingFilter('all');
+    setHasEmailOnly(false);
+    setHasWebsiteOnly(false);
+    setHasPhoneOnly(false);
+    setActiveSegmentId(null);
+    if (selectedCampaignId !== 'all') {
+      onSelectCampaign('all');
+    }
+  }
+
+  function applySegment(segment: SavedSegmentRecord) {
+    const f = segment.filters || {};
+    setActiveSegmentId(segment.id);
+    setSearch(f.search || '');
+    setSignalFilter(f.signal || 'all');
+    setStatusFilter(f.status || 'all');
+    setCityFilter(f.city || 'all');
+    setTagFilter(f.tag || 'all');
+    setRatingFilter(f.ratingFilter || 'all');
+    setHasEmailOnly(Boolean(f.hasEmail));
+    setHasWebsiteOnly(Boolean(f.hasWebsite));
+    setHasPhoneOnly(Boolean(f.hasPhone));
+    if (f.sortBy) setSortBy(f.sortBy);
+    const nextCampaign = f.campaignId || 'all';
+    if (nextCampaign !== selectedCampaignId) {
+      onSelectCampaign(nextCampaign);
+    }
+    if (
+      f.status ||
+      f.city ||
+      f.tag ||
+      f.ratingFilter ||
+      f.hasEmail ||
+      f.hasWebsite ||
+      f.hasPhone
+    ) {
+      setShowAdvancedFilters(true);
+    }
+  }
+
+  function toggleSelectAllFiltered() {
+    setConfirmBulkDelete(false);
+    if (allFilteredSelected) {
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        for (const l of filteredLeads) next.delete(l.id);
+        return next;
+      });
+    } else {
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        for (const l of filteredLeads) next.add(l.id);
+        return next;
+      });
+    }
+  }
+
+  function toggleRowSelection(leadId: string) {
+    setConfirmBulkDelete(false);
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(leadId)) next.delete(leadId);
+      else next.add(leadId);
+      return next;
+    });
+  }
+
+  async function handleSaveSegmentSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    const cleanName = newSegmentName.trim();
+    if (!cleanName) return;
+    setSavingSegment(true);
+    try {
+      await onSaveSegment(cleanName, currentFilters);
+      setNewSegmentName('');
+      setShowSaveViewInput(false);
+    } finally {
+      setSavingSegment(false);
+    }
+  }
+
+  async function handleBulkStageApply(nextStatus: LeadStatus) {
+    if (selectedIds.size === 0) return;
+    setBulkBusy(true);
+    try {
+      await onBulkUpdateLeads({
+        lead_ids: Array.from(selectedIds),
+        lead_status: nextStatus,
+      });
+      setBulkStageValue('');
+    } finally {
+      setBulkBusy(false);
+    }
+  }
+
+  async function handleBulkTagAction(mode: 'add' | 'remove') {
+    const tag = bulkTagInput.trim();
+    if (!tag || selectedIds.size === 0) return;
+    setBulkBusy(true);
+    try {
+      await onBulkUpdateLeads({
+        lead_ids: Array.from(selectedIds),
+        ...(mode === 'add' ? { add_tag: tag } : { remove_tag: tag }),
+      });
+      setBulkTagInput('');
+    } finally {
+      setBulkBusy(false);
+    }
+  }
+
+  async function handleBulkDeleteConfirm() {
+    if (selectedIds.size === 0) return;
+    setBulkBusy(true);
+    try {
+      await onBulkDeleteLeads(Array.from(selectedIds));
+      setSelectedIds(new Set());
+      setConfirmBulkDelete(false);
+    } finally {
+      setBulkBusy(false);
+    }
+  }
+
+  async function handleExportFiltered() {
+    if (filteredLeads.length === 0 || exportingCsv) return;
+    setExportingCsv(true);
+    try {
+      await onExportLeads(
+        filteredLeads.map((l) => l.id),
+        'maplead-cloud-export'
+      );
+    } finally {
+      setExportingCsv(false);
+    }
+  }
+
+  async function handleExportSelected() {
+    const chosenIds = Array.from(selectedIds);
+    if (chosenIds.length === 0 || exportingCsv) return;
+    setExportingCsv(true);
+    try {
+      await onExportLeads(chosenIds, 'maplead-selected');
+    } finally {
+      setExportingCsv(false);
+    }
+  }
+
+  async function handleRunDeduplicate() {
+    setDeduping(true);
+    try {
+      await onDeduplicateLeads();
+    } finally {
+      setDeduping(false);
+    }
+  }
+
+  function toggleScoreSort() {
+    setActiveSegmentId(null);
+    setSortBy((prev) => (prev === 'score_desc' ? 'score_asc' : 'score_desc'));
+  }
 
   async function handleAddLead(e: React.FormEvent) {
     e.preventDefault();
@@ -146,7 +533,7 @@ export function LeadsView({
       setKeyword('');
       setShowAddModal(false);
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : 'Failed to create lead.');
+      setFormError(err instanceof Error ? err.message : t('leads.createLeadFail'));
     } finally {
       setSavingLead(false);
     }
@@ -154,62 +541,108 @@ export function LeadsView({
 
   return (
     <div className="space-y-6">
+      {accountUsage && accountUsage.remaining_leads_this_month === 0 && (
+        <div className="px-4 py-3 rounded-xl bg-amber-50 border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-amber-900">
+          <span>
+            {t('leads.limitReached', {
+              used: accountUsage.leads_this_month.toLocaleString(),
+              limit: accountUsage.limits.monthlyLeads.toLocaleString(),
+              plan: getPlanLabel(accountUsage.plan_label),
+            })}
+          </span>
+        </div>
+      )}
+
       {/* 4-column flat KPI summary strip */}
-      <div className="bg-white border border-slate-200 rounded-xl grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-slate-200">
+      <div className="bg-white border border-slate-200 rounded-xl grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x rtl:lg:divide-x-reverse divide-slate-200">
         <div className="p-5">
-          <div className="text-xs text-slate-500">Total Leads</div>
+          <div className="text-xs text-slate-500">{t('leads.kpiTotal')}</div>
           <div className="text-2xl font-bold text-slate-900 font-mono tabular-nums mt-1.5">
             {metrics.total}
           </div>
-          <div className="text-xs text-slate-400 mt-1">Synced from Maps & manual entry</div>
+          <div className="text-xs text-slate-400 mt-1">
+            {duplicateInfo.extraCount > 0 ? (
+              <span className="text-amber-700 font-medium">
+                {t('leads.kpiDupes', { count: duplicateInfo.extraCount })}
+              </span>
+            ) : (
+              t('leads.kpiDeduped')
+            )}
+          </div>
         </div>
         <div className="p-5">
-          <div className="text-xs text-slate-500">Public Emails</div>
+          <div className="text-xs text-slate-500">{t('leads.kpiHighScore')}</div>
+          <div className="text-2xl font-bold text-slate-900 font-mono tabular-nums mt-1.5">
+            {metrics.highScore}
+          </div>
+          <div className="text-xs text-slate-400 mt-1">
+            {t('leads.kpiAvg')}{' '}
+            <span dir="ltr" className="font-mono tabular-nums inline-block">
+              {metrics.avgScore}/100
+            </span>
+          </div>
+        </div>
+        <div className="p-5">
+          <div className="text-xs text-slate-500">{t('leads.kpiEmails')}</div>
           <div className="text-2xl font-bold text-slate-900 font-mono tabular-nums mt-1.5">
             {metrics.withEmail}
           </div>
-          <div className="text-xs text-slate-400 mt-1">Extracted from website homepages</div>
-        </div>
-        <div className="p-5">
-          <div className="text-xs text-slate-500">Social Profiles</div>
-          <div className="text-2xl font-bold text-slate-900 font-mono tabular-nums mt-1.5">
-            {metrics.withSocial}
-          </div>
-          <div className="text-xs text-slate-400 mt-1">IG, LinkedIn, FB, YouTube, TikTok, X</div>
-        </div>
-        <div className="p-5">
-          <div className="text-xs text-slate-500">Websites Enriched</div>
-          <div className="text-2xl font-bold text-slate-900 font-mono tabular-nums mt-1.5">
-            {metrics.enriched}
-          </div>
           <div className="text-xs text-slate-400 mt-1">
-            Coverage rate: <span className="font-mono tabular-nums">{metrics.enrichRate}%</span>
+            {t('leads.kpiCoverage')}{' '}
+            <span dir="ltr" className="font-mono tabular-nums inline-block">
+              {metrics.emailRate}%
+            </span>
           </div>
         </div>
+        <button
+          type="button"
+          onClick={() => {
+            setActiveSegmentId(null);
+            setSignalFilter((prev) => (prev === 'no_website' ? 'all' : 'no_website'));
+          }}
+          className="p-5 text-start hover:bg-slate-50/80 transition-colors"
+        >
+          <div className="text-xs text-slate-500">{t('leads.kpiNoWebsite')}</div>
+          <div className="text-2xl font-bold text-slate-900 font-mono tabular-nums mt-1.5">
+            {metrics.signalCounts.no_website}
+          </div>
+          <div className="text-xs text-amber-700 mt-1">
+            {signalFilter === 'no_website'
+              ? t('leads.kpiFilteredReset')
+              : t('leads.kpiFilterWeb')}
+          </div>
+        </button>
       </div>
 
-      {/* Filter & Actions Bar + High-Density Table */}
-      <div className="bg-white border border-slate-200 rounded-xl">
-        <div className="p-4 border-b border-slate-200 flex flex-col xl:flex-row xl:items-center justify-between gap-4">
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 flex-1">
+      {/* Main Leads Workspace Card */}
+      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        {/* Top Controls Row: Search, Campaign, Sort, Filter Toggle, Dedupe, Export, Add */}
+        <div className="p-4 border-b border-slate-200 flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 flex-1">
             <div className="relative flex-1 max-w-sm">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <Search className="w-4 h-4 text-slate-400 absolute start-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
                 value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search business, email, phone, city, keyword..."
-                className="w-full h-9 pl-9 pr-3 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:bg-white focus:border-blue-600"
+                onChange={(e) => {
+                  setActiveSegmentId(null);
+                  setSearch(e.target.value);
+                }}
+                placeholder={t('leads.searchPlaceholder')}
+                className="w-full h-9 ps-9 pe-3 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:bg-white focus:border-blue-600"
               />
             </div>
 
             <select
               value={selectedCampaignId}
-              onChange={(e) => onSelectCampaign(e.target.value)}
-              aria-label="Filter by campaign"
+              onChange={(e) => {
+                setActiveSegmentId(null);
+                onSelectCampaign(e.target.value);
+              }}
+              aria-label={t('leads.filterByCampaign')}
               className="h-9 px-3 text-xs bg-white border border-slate-200 rounded-lg text-slate-700 focus:outline-none focus:border-blue-600"
             >
-              <option value="all">All Campaigns ({campaigns.length})</option>
+              <option value="all">{t('leads.allCampaigns', { count: campaigns.length })}</option>
               {campaigns.map((camp) => (
                 <option key={camp.id} value={camp.id}>
                   {camp.name}
@@ -217,41 +650,66 @@ export function LeadsView({
               ))}
             </select>
 
-            <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg overflow-x-auto">
-              {(
-                [
-                  ['all', 'All'],
-                  ['has_email', 'Has Email'],
-                  ['has_social', 'Has Social'],
-                  ['new', 'New'],
-                  ['contacted', 'Outreach'],
-                ] as const
-              ).map(([key, label]) => (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() => setQuickFilter(key)}
-                  className={`px-3 py-1 text-xs rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                    quickFilter === key
-                      ? 'bg-white text-slate-900 font-medium shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-          </div>
+            <select
+              value={sortBy}
+              onChange={(e) => {
+                setActiveSegmentId(null);
+                setSortBy(e.target.value as LeadSortKey);
+              }}
+              aria-label={t('leads.sortLabel')}
+              className="h-9 px-3 text-xs bg-white border border-slate-200 rounded-lg text-slate-700 focus:outline-none focus:border-blue-600"
+            >
+              <option value="score_desc">{t('leads.sortScoreDesc')}</option>
+              <option value="score_asc">{t('leads.sortScoreAsc')}</option>
+              <option value="newest">{t('leads.sortNewest')}</option>
+              <option value="rating_desc">{t('leads.sortRatingDesc')}</option>
+              <option value="reviews_desc">{t('leads.sortReviewsDesc')}</option>
+              <option value="name_asc">{t('leads.sortNameAsc')}</option>
+            </select>
 
-          <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={() => exportLeadsToCsv(filteredLeads)}
-              disabled={filteredLeads.length === 0}
+              onClick={() => setShowAdvancedFilters((prev) => !prev)}
+              className={`h-9 px-3 text-xs font-medium border rounded-lg transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 ${
+                showAdvancedFilters || activeAdvancedCount > 0
+                  ? 'border-blue-600 text-blue-700 bg-blue-50/50'
+                  : 'border-slate-200 text-slate-700 bg-white hover:bg-slate-50'
+              }`}
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              <span>{t('leads.filters')}</span>
+              {activeAdvancedCount > 0 && (
+                <span className="font-mono tabular-nums text-[11px] font-semibold">
+                  ({activeAdvancedCount})
+                </span>
+              )}
+            </button>
+          </div>
+
+          <div className="flex items-center gap-2 flex-wrap shrink-0">
+            {duplicateInfo.clusterCount > 0 && (
+              <button
+                type="button"
+                onClick={handleRunDeduplicate}
+                disabled={deduping}
+                className="h-9 px-3 text-xs font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded-lg hover:bg-amber-100/80 disabled:opacity-60 transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              >
+                <GitMerge className="w-3.5 h-3.5" />
+                <span>
+                  {deduping
+                    ? t('leads.merging')
+                    : t('leads.mergeDupes', { count: duplicateInfo.extraCount })}
+                </span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => void handleExportFiltered()}
+              disabled={filteredLeads.length === 0 || exportingCsv}
               className="h-9 px-3.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-50 transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
             >
               <Download className="w-3.5 h-3.5" />
-              <span>Export CSV</span>
+              <span>{exportingCsv ? t('leads.exporting') : t('leads.exportCsv')}</span>
             </button>
             <button
               type="button"
@@ -259,19 +717,370 @@ export function LeadsView({
               className="h-9 px-3.5 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
             >
               <Plus className="w-3.5 h-3.5" />
-              <span>Add Lead</span>
+              <span>{t('leads.addLead')}</span>
             </button>
           </div>
         </div>
+
+        {/* Opportunity Signal Quick Filter Tabs + Saved Segments Strip */}
+        <div className="px-4 py-2.5 border-b border-slate-200 bg-slate-50/60 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg overflow-x-auto">
+            {SIGNAL_TAB_IDS.map((tabId) => {
+              const count =
+                tabId === 'all' ? metrics.total : metrics.signalCounts[tabId];
+              const label =
+                tabId === 'all' ? t('leads.signalAll') : getSignalMeta(tabId).shortLabel;
+              const isActive = signalFilter === tabId;
+              return (
+                <button
+                  key={tabId}
+                  type="button"
+                  onClick={() => {
+                    setActiveSegmentId(null);
+                    setSignalFilter(tabId);
+                  }}
+                  className={`px-2.5 py-1 text-xs rounded-md transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 ${
+                    isActive
+                      ? 'bg-white text-slate-900 font-medium shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <span>{label}</span>
+                  <span className="font-mono tabular-nums text-[11px] text-slate-400">
+                    {count}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Saved Smart Segments */}
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <span className="text-[11px] text-slate-400 flex items-center gap-1 me-1">
+              <Bookmark className="w-3 h-3" />
+              <span>{t('leads.viewsLabel')}</span>
+            </span>
+
+            {segments.map((seg) => {
+              const isSelected = activeSegmentId === seg.id;
+              return (
+                <div
+                  key={seg.id}
+                  className={`inline-flex items-center border rounded-md transition-colors ${
+                    isSelected
+                      ? 'border-blue-600 bg-blue-50/70 text-blue-700'
+                      : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => applySegment(seg)}
+                    className="px-2.5 py-1 text-[11px] font-medium whitespace-nowrap"
+                  >
+                    {seg.name}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (activeSegmentId === seg.id) setActiveSegmentId(null);
+                      void onDeleteSegment(seg.id);
+                    }}
+                    aria-label={t('leads.deleteViewAria', { name: seg.name })}
+                    className="pe-1.5 ps-0.5 py-1 text-slate-400 hover:text-red-600"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </div>
+              );
+            })}
+
+            {showSaveViewInput ? (
+              <form
+                onSubmit={handleSaveSegmentSubmit}
+                className="inline-flex items-center gap-1.5"
+              >
+                <input
+                  type="text"
+                  value={newSegmentName}
+                  onChange={(e) => setNewSegmentName(e.target.value)}
+                  maxLength={100}
+                  autoFocus
+                  placeholder={t('leads.viewNamePlaceholder')}
+                  className="h-7 w-36 px-2 text-[11px] bg-white border border-slate-300 rounded-md focus:outline-none focus:border-blue-600"
+                />
+                <button
+                  type="submit"
+                  disabled={savingSegment || !newSegmentName.trim()}
+                  className="h-7 px-2.5 text-[11px] font-medium text-white bg-slate-900 rounded-md hover:bg-slate-800 disabled:opacity-50"
+                >
+                  {savingSegment ? t('leads.saving') : t('leads.save')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowSaveViewInput(false);
+                    setNewSegmentName('');
+                  }}
+                  className="h-7 px-1.5 text-[11px] text-slate-500 hover:text-slate-900"
+                >
+                  {t('leads.cancel')}
+                </button>
+              </form>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setShowSaveViewInput(true)}
+                className="px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:text-slate-900 border border-dashed border-slate-300 rounded-md hover:border-slate-400 bg-white transition-colors whitespace-nowrap"
+              >
+                {t('leads.saveCurrentView')}
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Collapsible Multi-Criteria Filter Panel */}
+        {showAdvancedFilters && (
+          <div className="px-4 py-3.5 border-b border-slate-200 bg-slate-50/40 flex flex-wrap items-center gap-3">
+            <select
+              value={statusFilter}
+              onChange={(e) => {
+                setActiveSegmentId(null);
+                setStatusFilter(e.target.value as LeadStatus | 'all');
+              }}
+              aria-label={t('leads.allStages')}
+              className="h-8 px-2.5 text-xs bg-white border border-slate-200 rounded-md text-slate-700 focus:outline-none focus:border-blue-600"
+            >
+              <option value="all">{t('leads.allStages')}</option>
+              {(Object.keys(LEAD_STATUS_META) as LeadStatus[]).map((key) => (
+                <option key={key} value={key}>
+                  {getLeadStatusLabel(key)}
+                </option>
+              ))}
+            </select>
+
+            <select
+              value={cityFilter}
+              onChange={(e) => {
+                setActiveSegmentId(null);
+                setCityFilter(e.target.value);
+              }}
+              aria-label={t('leads.allCities', { count: availableCities.length })}
+              className="h-8 px-2.5 text-xs bg-white border border-slate-200 rounded-md text-slate-700 focus:outline-none focus:border-blue-600"
+            >
+              <option value="all">{t('leads.allCities', { count: availableCities.length })}</option>
+              {availableCities.map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+            </select>
+
+            <select
+              value={tagFilter}
+              onChange={(e) => {
+                setActiveSegmentId(null);
+                setTagFilter(e.target.value);
+              }}
+              aria-label={t('leads.allTags', { count: availableTags.length })}
+              className="h-8 px-2.5 text-xs bg-white border border-slate-200 rounded-md text-slate-700 focus:outline-none focus:border-blue-600"
+            >
+              <option value="all">{t('leads.allTags', { count: availableTags.length })}</option>
+              {availableTags.map((tg) => (
+                <option key={tg} value={tg}>
+                  #{tg}
+                </option>
+              ))}
+            </select>
+
+            <select
+              value={ratingFilter}
+              onChange={(e) => {
+                setActiveSegmentId(null);
+                setRatingFilter(e.target.value as RatingRangeFilter);
+              }}
+              aria-label={t('leads.anyRating')}
+              className="h-8 px-2.5 text-xs bg-white border border-slate-200 rounded-md text-slate-700 focus:outline-none focus:border-blue-600"
+            >
+              <option value="all">{t('leads.anyRating')}</option>
+              <option value="4.5_plus">{t('leads.rating45Plus')}</option>
+              <option value="4.0_plus">{t('leads.rating40Plus')}</option>
+              <option value="under_4.2">{t('leads.ratingUnder42')}</option>
+            </select>
+
+            <div className="flex items-center gap-3 text-xs text-slate-700 ps-1">
+              <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={hasEmailOnly}
+                  onChange={(e) => {
+                    setActiveSegmentId(null);
+                    setHasEmailOnly(e.target.checked);
+                  }}
+                  className="rounded border-slate-300 text-blue-600 focus:ring-blue-600"
+                />
+                <span>{t('leads.hasEmail')}</span>
+              </label>
+              <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={hasWebsiteOnly}
+                  onChange={(e) => {
+                    setActiveSegmentId(null);
+                    setHasWebsiteOnly(e.target.checked);
+                  }}
+                  className="rounded border-slate-300 text-blue-600 focus:ring-blue-600"
+                />
+                <span>{t('leads.hasWebsite')}</span>
+              </label>
+              <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={hasPhoneOnly}
+                  onChange={(e) => {
+                    setActiveSegmentId(null);
+                    setHasPhoneOnly(e.target.checked);
+                  }}
+                  className="rounded border-slate-300 text-blue-600 focus:ring-blue-600"
+                />
+                <span>{t('leads.hasPhone')}</span>
+              </label>
+            </div>
+
+            {hasAnyFilter && (
+              <button
+                type="button"
+                onClick={clearAllFilters}
+                className="ms-auto text-xs font-medium text-slate-500 hover:text-slate-900"
+              >
+                {t('leads.resetAll')}
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* Contextual Bulk Action Bar */}
+        {selectedIds.size > 0 && (
+          <div className="px-4 py-2.5 border-b border-slate-800 bg-slate-900 text-white flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3 text-xs">
+              <span className="font-semibold font-mono tabular-nums">
+                {t('leads.selectedCount', { count: selectedIds.size })}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedIds(new Set());
+                  setConfirmBulkDelete(false);
+                }}
+                className="text-slate-300 hover:text-white underline"
+              >
+                {t('leads.clear')}
+              </button>
+            </div>
+
+            <div className="flex items-center gap-2 flex-wrap">
+              <select
+                aria-label={t('leads.setStagePlaceholder')}
+                value={bulkStageValue}
+                disabled={bulkBusy}
+                onChange={(e) => {
+                  const val = e.target.value as LeadStatus | '';
+                  setBulkStageValue(val);
+                  if (val) void handleBulkStageApply(val);
+                }}
+                className="h-8 px-2.5 text-xs bg-slate-800 text-white border border-slate-700 rounded-md focus:outline-none focus:border-blue-400"
+              >
+                <option value="">{t('leads.setStagePlaceholder')}</option>
+                {(Object.keys(LEAD_STATUS_META) as LeadStatus[]).map((key) => (
+                  <option key={key} value={key}>
+                    {getLeadStatusLabel(key)}
+                  </option>
+                ))}
+              </select>
+
+              <div className="flex items-center gap-1">
+                <div className="relative">
+                  <Tag className="w-3 h-3 text-slate-400 absolute start-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={bulkTagInput}
+                    onChange={(e) => setBulkTagInput(e.target.value)}
+                    maxLength={40}
+                    placeholder={t('leads.tagPlaceholder')}
+                    className="h-8 w-28 ps-7 pe-2 text-xs bg-slate-800 text-white placeholder-slate-400 border border-slate-700 rounded-md focus:outline-none focus:border-blue-400"
+                  />
+                </div>
+                <button
+                  type="button"
+                  disabled={bulkBusy || !bulkTagInput.trim()}
+                  onClick={() => void handleBulkTagAction('add')}
+                  className="h-8 px-2.5 text-xs font-medium bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-md disabled:opacity-40"
+                >
+                  {t('leads.addTagBtn')}
+                </button>
+                <button
+                  type="button"
+                  disabled={bulkBusy || !bulkTagInput.trim()}
+                  onClick={() => void handleBulkTagAction('remove')}
+                  className="h-8 px-2.5 text-xs font-medium bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-md disabled:opacity-40"
+                >
+                  {t('leads.removeTagBtn')}
+                </button>
+              </div>
+
+              <button
+                type="button"
+                disabled={bulkBusy || exportingCsv}
+                onClick={() => void handleExportSelected()}
+                className="h-8 px-3 text-xs font-medium bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-md flex items-center gap-1.5 disabled:opacity-50"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>{exportingCsv ? t('leads.exporting') : t('leads.exportCsv')}</span>
+              </button>
+
+              {confirmBulkDelete ? (
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={bulkBusy}
+                    onClick={() => void handleBulkDeleteConfirm()}
+                    className="h-8 px-3 text-xs font-medium bg-red-600 hover:bg-red-700 text-white rounded-md disabled:opacity-50"
+                  >
+                    {bulkBusy
+                      ? t('leads.deleting')
+                      : t('leads.confirmDeleteCount', { count: selectedIds.size })}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmBulkDelete(false)}
+                    className="h-8 px-2 text-xs text-slate-300 hover:text-white"
+                  >
+                    {t('leads.cancel')}
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  disabled={bulkBusy}
+                  onClick={() => setConfirmBulkDelete(true)}
+                  className="h-8 px-3 text-xs font-medium text-red-300 hover:text-white hover:bg-red-600/80 border border-red-500/40 rounded-md flex items-center gap-1.5 transition-colors"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>{t('leads.delete')}</span>
+                </button>
+              )}
+            </div>
+          </div>
+        )}
 
         {loading ? (
           <div className="divide-y divide-slate-100">
             {Array.from({ length: 5 }).map((_, i) => (
               <div key={i} className="px-4 h-12 flex items-center gap-4 animate-pulse">
                 <div className="h-3.5 bg-slate-200 rounded w-48" />
+                <div className="h-3.5 bg-slate-100 rounded w-16" />
                 <div className="h-3.5 bg-slate-100 rounded w-36" />
                 <div className="h-3.5 bg-slate-100 rounded w-28" />
-                <div className="h-3.5 bg-slate-100 rounded w-20 ml-auto" />
+                <div className="h-3.5 bg-slate-100 rounded w-20 ms-auto" />
               </div>
             ))}
           </div>
@@ -279,55 +1088,124 @@ export function LeadsView({
           <div className="py-16 px-6 text-center">
             <p className="text-sm font-medium text-slate-900">
               {leads.length === 0
-                ? 'No leads synced yet'
-                : 'No leads match your current filter'}
+                ? t('leads.emptyNoneTitle')
+                : t('leads.emptyFilterTitle')}
             </p>
             <p className="text-xs text-slate-500 mt-1.5 max-w-md mx-auto leading-relaxed">
               {leads.length === 0
-                ? 'Generate a personal sync token in Extension Sync to push leads directly from your Google Maps Chrome extension.'
-                : 'Try adjusting your search query or switching the status filter back to All.'}
+                ? t('leads.emptyNoneDesc')
+                : t('leads.emptyFilterDesc')}
             </p>
-            {leads.length === 0 && (
+            {leads.length === 0 ? (
               <button
                 type="button"
                 onClick={onGoToExtension}
                 className="mt-4 h-9 px-4 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors"
               >
-                Configure Extension Sync
+                {t('leads.configureExtBtn')}
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={clearAllFilters}
+                className="mt-4 h-9 px-4 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors"
+              >
+                {t('leads.resetAllFilters')}
               </button>
             )}
           </div>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
+            <table className="w-full text-start border-collapse">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50/70 text-[11px] font-medium text-slate-500">
-                  <th className="py-2.5 px-4 font-medium">Business</th>
-                  <th className="py-2.5 px-4 font-medium">Email</th>
-                  <th className="py-2.5 px-4 font-medium">Socials</th>
-                  <th className="py-2.5 px-4 font-medium">Phone & Website</th>
-                  <th className="py-2.5 px-4 font-medium text-right">Rating</th>
-                  <th className="py-2.5 px-4 font-medium">CRM Stage</th>
+                  <th className="py-2.5 ps-4 pe-2 w-9 text-start">
+                    <input
+                      type="checkbox"
+                      aria-label={t('leads.selectAllAria')}
+                      checked={allFilteredSelected}
+                      onChange={toggleSelectAllFiltered}
+                      className="rounded border-slate-300 text-blue-600 focus:ring-blue-600 cursor-pointer"
+                    />
+                  </th>
+                  <th className="py-2.5 px-3 font-medium text-start">{t('leads.colBusiness')}</th>
+                  <th className="py-2.5 px-3 font-medium text-start">
+                    <button
+                      type="button"
+                      onClick={toggleScoreSort}
+                      className="inline-flex items-center gap-1 hover:text-slate-900 transition-colors"
+                    >
+                      <span>{t('leads.colScore')}</span>
+                      {sortBy === 'score_desc' ? (
+                        <ArrowDown className="w-3 h-3 text-slate-900" />
+                      ) : sortBy === 'score_asc' ? (
+                        <ArrowUp className="w-3 h-3 text-slate-900" />
+                      ) : (
+                        <ArrowUpDown className="w-3 h-3 text-slate-400" />
+                      )}
+                    </button>
+                  </th>
+                  <th className="py-2.5 px-3 font-medium text-start">{t('leads.colEmail')}</th>
+                  <th className="py-2.5 px-3 font-medium text-start">{t('leads.colSocials')}</th>
+                  <th className="py-2.5 px-3 font-medium text-start">{t('leads.colPhoneWeb')}</th>
+                  <th className="py-2.5 px-3 font-medium text-end">{t('leads.colRating')}</th>
+                  <th className="py-2.5 ps-3 pe-4 font-medium text-start">{t('leads.colStage')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-xs">
                 {filteredLeads.map((lead) => {
+                  const intel = intelligenceById.get(lead.id)!;
                   const socials = extractSocialBadges(lead);
                   const websiteHref = safeHref(lead.website);
                   const locationText = [lead.city, lead.country].filter(Boolean).join(', ');
+                  const isChecked = selectedIds.has(lead.id);
+
+                  const scoreTone =
+                    intel.tier === 'high'
+                      ? 'text-emerald-700 font-semibold'
+                      : intel.tier === 'medium'
+                        ? 'text-blue-700 font-medium'
+                        : 'text-slate-500';
+                  const scoreBar =
+                    intel.tier === 'high'
+                      ? 'bg-emerald-500'
+                      : intel.tier === 'medium'
+                        ? 'bg-blue-500'
+                        : 'bg-slate-300';
+
+                  const topSignals = intel.signals
+                    .slice(0, 2)
+                    .map((id) => getSignalMeta(id))
+                    .filter(Boolean);
+                  const leadTags = Array.isArray(lead.tags) ? lead.tags.slice(0, 3) : [];
 
                   return (
                     <tr
                       key={lead.id}
                       onClick={() => onSelectLead(lead)}
-                      className="hover:bg-slate-50/90 transition-colors cursor-pointer"
+                      className={`transition-colors cursor-pointer ${
+                        isChecked ? 'bg-blue-50/40 hover:bg-blue-50/60' : 'hover:bg-slate-50/90'
+                      }`}
                     >
-                      <td className="py-3 px-4 max-w-[270px]">
+                      <td
+                        className="py-3 ps-4 pe-2 align-top"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <input
+                          type="checkbox"
+                          aria-label={lead.business_name}
+                          checked={isChecked}
+                          onChange={() => toggleRowSelection(lead.id)}
+                          className="mt-0.5 rounded border-slate-300 text-blue-600 focus:ring-blue-600 cursor-pointer"
+                        />
+                      </td>
+
+                      <td className="py-3 px-3 max-w-[290px]">
                         <div className="font-semibold text-slate-900 truncate">
                           {lead.business_name}
                         </div>
                         <div className="text-[11px] text-slate-500 flex items-center gap-1.5 mt-0.5 truncate">
-                          <span>{lead.category || 'Uncategorized'}</span>
+                          <span>{lead.category || t('leads.uncategorized')}</span>
                           {locationText && (
                             <>
                               <span aria-hidden="true">·</span>
@@ -335,15 +1213,56 @@ export function LeadsView({
                             </>
                           )}
                         </div>
+                        {(topSignals.length > 0 || leadTags.length > 0) && (
+                          <div className="text-[11px] flex items-center gap-1.5 mt-1 flex-wrap">
+                            {topSignals.map((sig, idx) => (
+                              <React.Fragment key={sig.id}>
+                                {idx > 0 && (
+                                  <span className="text-slate-300" aria-hidden="true">
+                                    ·
+                                  </span>
+                                )}
+                                <span className={`font-medium ${sig.toneClass}`}>
+                                  {sig.shortLabel}
+                                </span>
+                              </React.Fragment>
+                            ))}
+                            {leadTags.map((tag) => (
+                              <React.Fragment key={tag}>
+                                <span className="text-slate-300" aria-hidden="true">
+                                  ·
+                                </span>
+                                <span dir="ltr" className="font-mono text-slate-500">
+                                  #{tag}
+                                </span>
+                              </React.Fragment>
+                            ))}
+                          </div>
+                        )}
                       </td>
 
-                      <td className="py-3 px-4 max-w-[220px]">
+                      <td className="py-3 px-3 whitespace-nowrap">
+                        <div dir="ltr" className="flex items-baseline gap-0.5 font-mono tabular-nums w-fit">
+                          <span className={scoreTone}>{intel.score}</span>
+                          <span className="text-[10px] text-slate-400">/100</span>
+                        </div>
+                        <div className="w-14 h-1 bg-slate-100 rounded-full overflow-hidden mt-1.5">
+                          <div
+                            className={`h-full rounded-full ${scoreBar}`}
+                            style={{ width: `${intel.score}%` }}
+                          />
+                        </div>
+                      </td>
+
+                      <td className="py-3 px-3 max-w-[210px]">
                         {lead.primary_email ? (
                           <div className="flex items-center gap-1.5 text-slate-700 font-mono text-[11px] truncate">
                             <Mail className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                            <span className="truncate">{lead.primary_email}</span>
+                            <span dir="ltr" className="truncate">
+                              {lead.primary_email}
+                            </span>
                             {lead.emails.length > 1 && (
-                              <span className="text-slate-400 shrink-0">
+                              <span dir="ltr" className="text-slate-400 shrink-0">
                                 +{lead.emails.length - 1}
                               </span>
                             )}
@@ -351,20 +1270,20 @@ export function LeadsView({
                         ) : (
                           <span className="text-slate-400">
                             {lead.website_status === 'no_website'
-                              ? 'No website'
+                              ? t('leads.noWebsite')
                               : lead.website_status === 'failed'
-                              ? 'Scan failed'
-                              : 'None found'}
+                              ? t('leads.scanFailed')
+                              : t('leads.noneFound')}
                           </span>
                         )}
                       </td>
 
                       <td
-                        className="py-3 px-4 whitespace-nowrap"
+                        className="py-3 px-3 whitespace-nowrap"
                         onClick={(e) => e.stopPropagation()}
                       >
                         {socials.length > 0 ? (
-                          <div className="flex items-center gap-2 font-mono text-[11px]">
+                          <div dir="ltr" className="flex items-center gap-2 font-mono text-[11px] w-fit">
                             {socials.map((item, idx) => (
                               <React.Fragment key={item.label}>
                                 {idx > 0 && (
@@ -389,10 +1308,10 @@ export function LeadsView({
                       </td>
 
                       <td
-                        className="py-3 px-4 max-w-[200px]"
+                        className="py-3 px-3 max-w-[195px]"
                         onClick={(e) => e.stopPropagation()}
                       >
-                        <div className="font-mono text-[11px] text-slate-700 tabular-nums truncate">
+                        <div dir="ltr" className="font-mono text-[11px] text-slate-700 tabular-nums truncate text-start">
                           {lead.phone || '—'}
                         </div>
                         {websiteHref && (
@@ -400,7 +1319,8 @@ export function LeadsView({
                             href={websiteHref}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1 text-[11px] font-mono text-slate-500 hover:text-blue-600 mt-0.5 max-w-[180px] truncate"
+                            dir="ltr"
+                            className="inline-flex items-center gap-1 text-[11px] font-mono text-slate-500 hover:text-blue-600 mt-0.5 max-w-[175px] truncate"
                           >
                             <span className="truncate">
                               {websiteHref.replace(/^https?:\/\/(www\.)?/, '')}
@@ -410,9 +1330,9 @@ export function LeadsView({
                         )}
                       </td>
 
-                      <td className="py-3 px-4 text-right whitespace-nowrap">
+                      <td className="py-3 px-3 text-end whitespace-nowrap">
                         {lead.rating !== null ? (
-                          <div className="inline-flex items-center gap-1 font-mono tabular-nums text-slate-800">
+                          <div dir="ltr" className="inline-flex items-center gap-1 font-mono tabular-nums text-slate-800">
                             <Star className="w-3.5 h-3.5 text-amber-500 fill-amber-500" />
                             <span>{lead.rating.toFixed(1)}</span>
                             {lead.reviews_count !== null && (
@@ -425,11 +1345,11 @@ export function LeadsView({
                       </td>
 
                       <td
-                        className="py-3 px-4 whitespace-nowrap"
+                        className="py-3 ps-3 pe-4 whitespace-nowrap"
                         onClick={(e) => e.stopPropagation()}
                       >
                         <select
-                          aria-label={`Change CRM stage for ${lead.business_name}`}
+                          aria-label={lead.business_name}
                           value={lead.lead_status}
                           onChange={(e) =>
                             onUpdateStatus(lead.id, e.target.value as LeadStatus)
@@ -440,7 +1360,7 @@ export function LeadsView({
                         >
                           {(Object.keys(LEAD_STATUS_META) as LeadStatus[]).map((statusKey) => (
                             <option key={statusKey} value={statusKey}>
-                              {LEAD_STATUS_META[statusKey].label}
+                              {getLeadStatusLabel(statusKey)}
                             </option>
                           ))}
                         </select>
@@ -459,11 +1379,11 @@ export function LeadsView({
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40">
           <div className="bg-white border border-slate-200 rounded-xl w-full max-w-lg p-6">
             <div className="flex items-center justify-between pb-4 border-b border-slate-200">
-              <h3 className="text-base font-bold text-slate-900">Add Business Lead</h3>
+              <h3 className="text-base font-bold text-slate-900">{t('leads.modalAddTitle')}</h3>
               <button
                 type="button"
                 onClick={() => setShowAddModal(false)}
-                aria-label="Close modal"
+                aria-label={t('leads.closeModal')}
                 className="p-1.5 text-slate-400 hover:text-slate-700 rounded-md"
               >
                 <X className="w-4 h-4" />
@@ -474,7 +1394,7 @@ export function LeadsView({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">
-                    Business name *
+                    {t('leads.fieldBusinessName')}
                   </label>
                   <input
                     required
@@ -486,7 +1406,7 @@ export function LeadsView({
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">
-                    Category
+                    {t('leads.fieldCategory')}
                   </label>
                   <input
                     value={category}
@@ -500,9 +1420,10 @@ export function LeadsView({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">
-                    Phone
+                    {t('leads.fieldPhone')}
                   </label>
                   <input
+                    dir="ltr"
                     value={phone}
                     onChange={(e) => setPhone(e.target.value)}
                     placeholder="+39 02 ..."
@@ -511,10 +1432,11 @@ export function LeadsView({
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">
-                    Email
+                    {t('leads.fieldEmail')}
                   </label>
                   <input
                     type="email"
+                    dir="ltr"
                     value={emailInput}
                     onChange={(e) => setEmailInput(e.target.value)}
                     placeholder="info@business.com"
@@ -526,9 +1448,10 @@ export function LeadsView({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">
-                    Website
+                    {t('leads.fieldWebsite')}
                   </label>
                   <input
+                    dir="ltr"
                     value={website}
                     onChange={(e) => setWebsite(e.target.value)}
                     placeholder="https://example.com"
@@ -537,9 +1460,10 @@ export function LeadsView({
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">
-                    Instagram URL
+                    {t('leads.fieldInstagram')}
                   </label>
                   <input
+                    dir="ltr"
                     value={instagramUrl}
                     onChange={(e) => setInstagramUrl(e.target.value)}
                     placeholder="https://instagram.com/..."
@@ -551,7 +1475,7 @@ export function LeadsView({
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">
-                    City
+                    {t('leads.fieldCity')}
                   </label>
                   <input
                     value={city}
@@ -562,7 +1486,7 @@ export function LeadsView({
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">
-                    Country
+                    {t('leads.fieldCountry')}
                   </label>
                   <input
                     value={country}
@@ -573,7 +1497,7 @@ export function LeadsView({
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">
-                    Keyword
+                    {t('leads.fieldKeyword')}
                   </label>
                   <input
                     value={keyword}
@@ -586,14 +1510,14 @@ export function LeadsView({
 
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">
-                  Campaign
+                  {t('leads.fieldCampaign')}
                 </label>
                 <select
                   value={campaignId}
                   onChange={(e) => setCampaignId(e.target.value)}
                   className="w-full h-9 px-3 text-xs border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
                 >
-                  <option value="">No campaign</option>
+                  <option value="">{t('leads.noCampaign')}</option>
                   {campaigns.map((c) => (
                     <option key={c.id} value={c.id}>
                       {c.name}
@@ -614,14 +1538,14 @@ export function LeadsView({
                   onClick={() => setShowAddModal(false)}
                   className="h-9 px-4 text-xs font-medium text-slate-600 border border-slate-200 rounded-lg hover:bg-slate-50"
                 >
-                  Cancel
+                  {t('leads.cancel')}
                 </button>
                 <button
                   type="submit"
                   disabled={savingLead}
                   className="h-9 px-4 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-60"
                 >
-                  {savingLead ? 'Saving...' : 'Save Lead'}
+                  {savingLead ? t('leads.saving') : t('leads.saveLead')}
                 </button>
               </div>
             </form>

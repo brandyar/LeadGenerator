@@ -3,7 +3,13 @@
 @layer base {
   :root {
     --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+    --font-fa: "Vazirmatn", "Vazir", Tahoma, system-ui, sans-serif;
     --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  }
+
+  html[dir="rtl"],
+  html[lang="fa"] {
+    --font-sans: var(--font-fa);
   }
 
   html {
@@ -21,6 +27,10 @@
   .font-mono {
     font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
+  }
+
+  [dir="ltr"] {
+    unicode-bidi: isolate;
   }
 }
 

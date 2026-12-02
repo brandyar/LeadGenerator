@@ -1,9 +1,12 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" dir="ltr">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>MapLead — Local Business Organizer</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="popup.css">
 </head>
 <body>
@@ -17,9 +20,10 @@
             <circle cx="12" cy="10" r="3"></circle>
           </svg>
         </span>
-        <h1>MapLead</h1>
+        <h1 dir="ltr">MapLead</h1>
       </div>
       <div class="header-actions">
+        <button id="btnLangToggle" class="btn btn-lang-toggle" type="button" data-i18n-title="langToggleTitle" title="Switch language (EN / فارسی)" aria-label="Switch language">فا</button>
         <button id="btnThemeToggle" class="btn btn-icon-toggle" type="button" title="Switch light or dark theme" aria-label="Toggle dark mode" aria-pressed="false">
           <svg class="icon-sun" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <circle cx="12" cy="12" r="4"></circle>
@@ -36,7 +40,7 @@
             <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"></path>
           </svg>
         </button>
-        <button id="btnCloudSettings" class="btn btn-cloud-toggle" type="button" title="Configure MapLead Cloud connection">
+        <button id="btnCloudSettings" class="btn btn-cloud-toggle" type="button" data-i18n-title="cloudSettingsTitle" title="Configure MapLead Cloud connection">
           <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"></path>
           </svg>
@@ -46,10 +50,22 @@
       </div>
     </header>
 
+    <!-- Live Cloud Plan & Monthly Quota Strip -->
+    <section id="cloudQuotaStrip" class="quota-strip" data-state="disconnected">
+      <div class="quota-top">
+        <span id="quotaPlanLabel" class="quota-plan" data-i18n="quotaRequired">Cloud Account Required</span>
+        <span id="quotaCountLabel" class="quota-count" data-i18n="quotaSignInToCollect">Sign in to collect</span>
+        <button id="btnQuotaAction" class="quota-action" type="button" data-i18n="quotaSignIn">Sign In</button>
+      </div>
+      <div id="quotaTrack" class="quota-track" hidden>
+        <span id="quotaBarFill" class="quota-fill"></span>
+      </div>
+    </section>
+
     <!-- Collapsible Cloud Account Panel -->
     <section id="cloudSettingsPanel" class="section cloud-panel" hidden>
       <div class="section-heading">
-        <span class="section-label">Cloud Account</span>
+        <span class="section-label" data-i18n="cloudAccountHeading">Cloud Account</span>
       </div>
 
       <!-- State A: Already Connected -->
@@ -57,42 +73,42 @@
         <div class="cloud-account-card">
           <div class="cloud-account-row">
             <span class="cloud-dot" aria-hidden="true"></span>
-            <strong id="cloudConnectedEmail">Connected</strong>
+            <strong id="cloudConnectedEmail" dir="ltr">Connected</strong>
           </div>
-          <span id="cloudConnectedHost" class="cloud-account-host">—</span>
+          <span id="cloudConnectedHost" class="cloud-account-host" dir="ltr">—</span>
         </div>
         <div class="cloud-fields">
           <label class="cloud-field">
-            <span>Campaign name (optional)</span>
-            <input id="cloudCampaignName" class="cloud-input" type="text" placeholder="Defaults to first search query" autocomplete="off" />
+            <span data-i18n="cloudCampaignLabel">Campaign name (optional)</span>
+            <input id="cloudCampaignName" class="cloud-input" type="text" data-i18n-placeholder="cloudCampaignPlaceholder" placeholder="Defaults to first search query" autocomplete="off" />
           </label>
         </div>
         <div class="cloud-actions">
-          <button id="btnDisconnectCloud" class="btn btn-outline" type="button">Switch Account</button>
-          <button id="btnCloseCloudConnected" class="btn btn-outline" type="button">Done</button>
+          <button id="btnDisconnectCloud" class="btn btn-outline" type="button" data-i18n="cloudSwitchAccount">Switch Account</button>
+          <button id="btnCloseCloudConnected" class="btn btn-outline" type="button" data-i18n="cloudDone">Done</button>
         </div>
       </div>
 
       <!-- State B: Connect via Website -->
       <div id="cloudSignInView" class="cloud-subview">
-        <p class="section-hint">Sign in on the MapLead Cloud website to automatically connect this browser extension to your workspace.</p>
+        <p class="section-hint" data-i18n="cloudSignInHint">Sign in on the MapLead Cloud website to automatically connect this browser extension to your workspace.</p>
         <div class="cloud-actions">
-          <button id="btnCloudWebConnect" class="btn btn-primary" type="button">Sign In on Website</button>
-          <button id="btnCloseCloudConfig" class="btn btn-outline" type="button">Close</button>
+          <button id="btnCloudWebConnect" class="btn btn-primary" type="button" data-i18n="cloudSignInWebsite">Sign In on Website</button>
+          <button id="btnCloseCloudConfig" class="btn btn-outline" type="button" data-i18n="cloudClose">Close</button>
         </div>
 
         <details id="cloudAdvancedDetails" class="cloud-advanced">
-          <summary>Server URL &amp; Manual Token</summary>
+          <summary data-i18n="cloudAdvancedSummary">Server URL &amp; Manual Token</summary>
           <div class="cloud-fields cloud-advanced-body">
             <label class="cloud-field">
-              <span>Cloud website URL</span>
-              <input id="cloudApiUrl" class="cloud-input" type="url" placeholder="https://your-domain.com" autocomplete="off" />
+              <span data-i18n="cloudWebsiteUrlLabel">Cloud website URL</span>
+              <input id="cloudApiUrl" class="cloud-input" type="url" dir="ltr" placeholder="https://your-domain.com" autocomplete="off" />
             </label>
             <label class="cloud-field">
-              <span>Manual sync token (optional)</span>
-              <input id="cloudSyncToken" class="cloud-input" type="password" placeholder="mlk_..." autocomplete="off" />
+              <span data-i18n="cloudManualTokenLabel">Manual sync token (optional)</span>
+              <input id="cloudSyncToken" class="cloud-input" type="password" dir="ltr" placeholder="mlk_..." autocomplete="off" />
             </label>
-            <button id="btnSaveCloudConfig" class="btn btn-outline" type="button">Connect with Token</button>
+            <button id="btnSaveCloudConfig" class="btn btn-outline" type="button" data-i18n="cloudConnectWithToken">Connect with Token</button>
           </div>
         </details>
       </div>
@@ -103,50 +119,50 @@
     <!-- Search Queries Input -->
     <section class="section keyword-section">
       <div class="section-heading">
-        <label for="keywordInput" class="section-label">Search queries</label>
-        <span class="section-meta">One per line</span>
+        <label for="keywordInput" class="section-label" data-i18n="searchQueriesLabel">Search queries</label>
+        <span class="section-meta" data-i18n="onePerLine">One per line</span>
       </div>
-      <textarea id="keywordInput" placeholder="Dentists in Milan&#10;Hair salons in Rome&#10;Restaurants in Bologna" rows="3"></textarea>
+      <textarea id="keywordInput" data-i18n-placeholder="keywordPlaceholder" placeholder="Dentists in Milan&#10;Hair salons in Rome&#10;Restaurants in Bologna" rows="3"></textarea>
     </section>
 
     <!-- Primary Collection Controls -->
     <section class="toolbar">
       <button id="btnStart" class="btn btn-primary" type="button">
-        <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg>
-        Start Collection
+        <svg class="rtl-flip" viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+        <span data-i18n="startCollection">Start Collection</span>
       </button>
       <button id="btnPause" class="btn btn-secondary" type="button" disabled style="display: none;">
         <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>
-        Pause
+        <span data-i18n="pause">Pause</span>
       </button>
       <button id="btnResume" class="btn btn-secondary" type="button" style="display: none;">
-        <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg>
-        Resume
+        <svg class="rtl-flip" viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+        <span data-i18n="resume">Resume</span>
       </button>
       <button id="btnStop" class="btn btn-danger" type="button" disabled style="display: none;">
         <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>
-        Stop
+        <span data-i18n="stop">Stop</span>
       </button>
     </section>
 
     <!-- Live Status & KPI Strip -->
     <section class="dashboard">
       <div class="dash-row">
-        <span class="dash-label">Active query</span>
+        <span class="dash-label" data-i18n="activeQuery">Active query</span>
         <span id="displayActiveKeyword" class="dash-value highlight">—</span>
       </div>
       <div class="dash-grid">
         <div class="dash-metric">
-          <span class="metric-title">Discovered</span>
-          <span id="metricDiscovered" class="metric-num">0</span>
+          <span class="metric-title" data-i18n="discovered">Discovered</span>
+          <span id="metricDiscovered" class="metric-num" dir="ltr">0</span>
         </div>
         <div class="dash-metric">
-          <span class="metric-title">Processed</span>
-          <span id="metricProcessed" class="metric-num">0</span>
+          <span class="metric-title" data-i18n="processed">Processed</span>
+          <span id="metricProcessed" class="metric-num" dir="ltr">0</span>
         </div>
         <div class="dash-metric">
-          <span class="metric-title">Saved</span>
-          <span id="metricSaved" class="metric-num">0</span>
+          <span class="metric-title" data-i18n="saved">Saved</span>
+          <span id="metricSaved" class="metric-num" dir="ltr">0</span>
         </div>
       </div>
     </section>
@@ -155,12 +171,13 @@
     <section class="preview-section">
       <div class="preview-header">
         <div class="preview-title-group">
-          <span class="section-label">Saved listings</span>
+          <span class="section-label" data-i18n="savedListings">Saved listings</span>
           <span class="meta-sep" aria-hidden="true">·</span>
           <span id="liveCounter" class="counter-tag">0 leads</span>
         </div>
         <div class="preview-actions">
           <button id="btnEnrichWebsites" class="btn btn-enrich" type="button" disabled
+            data-i18n-title="enrichSitesTitle"
             title="Check the official websites of listed businesses (homepage + Contact/About pages) for public emails and social profiles. Permission is requested only for listed domains."
             aria-live="polite">
             <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -177,8 +194,8 @@
 
       <div id="enrichmentProgress" class="enrichment-progress" role="status" aria-live="polite" hidden>
         <div class="enrichment-progress-heading">
-          <strong id="enrichmentStage">Preparing websites</strong>
-          <span id="enrichmentCount">0/0</span>
+          <strong id="enrichmentStage" data-i18n="enrichPreparing">Preparing websites</strong>
+          <span id="enrichmentCount" dir="ltr">0/0</span>
         </div>
         <div
           id="enrichmentProgressBar"
@@ -192,8 +209,8 @@
           <span id="enrichmentProgressFill"></span>
         </div>
         <div class="enrichment-progress-details">
-          <span id="enrichmentCurrentSite">Waiting to start</span>
-          <span id="enrichmentResult">No sites checked yet</span>
+          <span id="enrichmentCurrentSite" data-i18n="enrichWaitingStart">Waiting to start</span>
+          <span id="enrichmentResult" data-i18n="enrichNoSitesYet">No sites checked yet</span>
         </div>
       </div>
 
@@ -201,10 +218,10 @@
         <table id="leadsTable">
           <thead>
             <tr>
-              <th>Business</th>
-              <th>Phone</th>
-              <th>Website</th>
-              <th>Category</th>
+              <th data-i18n="colBusiness">Business</th>
+              <th data-i18n="colPhone">Phone</th>
+              <th data-i18n="colWebsite">Website</th>
+              <th data-i18n="colCategory">Category</th>
             </tr>
           </thead>
           <tbody id="leadsTableBody">
@@ -215,8 +232,8 @@
                     <path d="M20 10c0 5-8 12-8 12S4 15 4 10a8 8 0 1 1 16 0Z"></path>
                     <circle cx="12" cy="10" r="2.5"></circle>
                   </svg>
-                  <strong>No business listings yet</strong>
-                  <span>Enter one or more search queries above and click Start Collection.</span>
+                  <strong data-i18n="emptyTitle">No business listings yet</strong>
+                  <span data-i18n="emptyDesc">Enter one or more search queries above and click Start Collection.</span>
                 </div>
               </td>
             </tr>
@@ -227,7 +244,7 @@
 
     <!-- Export & Cloud Sync Footer -->
     <footer class="footer">
-      <button id="btnSyncCloud" class="btn btn-cloud-sync" type="button" disabled title="Sync saved listings and website contact details to your MapLead Cloud workspace">
+      <button id="btnSyncCloud" class="btn btn-cloud-sync" type="button" disabled data-i18n-title="syncToCloudTitle" title="Sync saved listings and website contact details to your MapLead Cloud workspace">
         <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M12 13v8"></path>
           <path d="M4 14.899A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.242"></path>
@@ -237,24 +254,20 @@
       </button>
       <div id="cloudSyncStatus" class="cloud-sync-feedback" role="status" aria-live="polite" hidden></div>
       <div class="footer-utilities">
-        <button id="btnExportCsv" class="btn btn-outline" type="button" disabled>
-          <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-          CSV
+        <button id="btnOpenCloud" class="btn btn-outline" type="button" data-i18n-title="openCloudTitle" title="Open MapLead Cloud workspace to filter, score, and export leads">
+          <svg class="rtl-flip" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+          <span data-i18n="openCloud">Open Cloud</span>
         </button>
-        <button id="btnExportXlsx" class="btn btn-outline" type="button" disabled>
-          <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
-          Excel
-        </button>
-        <button id="btnDeduplicate" class="btn btn-outline" type="button" disabled title="Remove duplicate listings based on Phone, URL, or Name">
+        <button id="btnDeduplicate" class="btn btn-outline" type="button" disabled data-i18n-title="dedupeTitle" title="Remove duplicate listings based on Phone, URL, or Name">
           <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M7 12h10"/><path d="M10 18h4"/></svg>
-          Dedupe
+          <span data-i18n="dedupe">Dedupe</span>
         </button>
-        <button id="btnClear" class="btn btn-link" type="button" title="Clear all saved listings">Clear</button>
+        <button id="btnClear" class="btn btn-link" type="button" data-i18n-title="clearTitle" title="Clear all saved listings" data-i18n="clear">Clear</button>
       </div>
     </footer>
   </div>
 
-  <script src="lib/xlsx.full.min.js"></script>
+  <script src="i18n.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>

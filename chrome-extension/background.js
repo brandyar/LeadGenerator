@@ -203,6 +203,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     handleStartCloudConnect(message.apiBaseUrl)
       .then((result) => sendResponse(result))
       .catch(() => sendResponse({ ok: false, error: "Could not open website for sign-in." }));
+  } else if (message.action === "OPEN_CLOUD_DASHBOARD") {
+    handleOpenCloudDashboard(message.apiBaseUrl)
+      .then((result) => sendResponse(result))
+      .catch(() => sendResponse({ ok: false }));
   } else if (message.action === "CLOUD_GET_STATUS") {
     (async () => {
       if (!(await isTrustedBridgeSender(sender))) {
@@ -264,10 +268,48 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   return true;
 });
 
+async function handleOpenCloudDashboard(rawApiBaseUrl) {
+  let candidate = typeof rawApiBaseUrl === "string" ? rawApiBaseUrl.trim().replace(/\/+$/, "") : "";
+  if (!candidate) {
+    candidate = await bootstrapDefaultCloudUrl();
+  }
+  if (!candidate) return { ok: false };
+  let parsedOrigin;
+  try {
+    const parsed = new URL(candidate);
+    const isLocal = parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1";
+    if (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && isLocal)) {
+      return { ok: false };
+    }
+    parsedOrigin = parsed.origin;
+  } catch {
+    return { ok: false };
+  }
+
+  const existingTabs = await chrome.tabs.query({ url: `${parsedOrigin}/*` });
+  if (existingTabs.length > 0) {
+    const tab = existingTabs[0];
+    await chrome.tabs.update(tab.id, { active: true });
+    if (tab.windowId !== undefined) {
+      await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
+    }
+    return { ok: true };
+  }
+  await chrome.tabs.create({ url: parsedOrigin, active: true });
+  return { ok: true };
+}
+
 async function handleStart(keywords) {
   if (!keywords || keywords.length === 0) return;
 
-  const { extractionRunId = 0 } = await chrome.storage.local.get("extractionRunId");
+  const { cloudConfig, extractionRunId = 0 } = await chrome.storage.local.get([
+    "cloudConfig",
+    "extractionRunId"
+  ]);
+  if (!cloudConfig?.apiBaseUrl || !cloudConfig?.syncToken) {
+    return;
+  }
+
   const runId = extractionRunId + 1;
   await chrome.storage.local.set({
     keywords: keywords,

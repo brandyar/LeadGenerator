@@ -345,3 +345,75 @@ export function validateDirectusBaseUrl(rawUrl: string | undefined): string | nu
     return null;
   }
 }
+
+export function sanitizeLeadIds(raw: unknown, maxCount = 200): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (isValidId(item)) {
+      seen.add(item);
+      if (seen.size >= maxCount) break;
+    }
+  }
+  return Array.from(seen);
+}
+
+const ALLOWED_SIGNALS = new Set([
+  'all',
+  'no_website',
+  'low_reputation',
+  'missing_socials',
+  'verified_email',
+  'multi_channel',
+]);
+
+const ALLOWED_RATING_FILTERS = new Set(['all', '4.5_plus', '4.0_plus', 'under_4.2']);
+
+const ALLOWED_SORT_KEYS = new Set([
+  'newest',
+  'score_desc',
+  'score_asc',
+  'rating_desc',
+  'reviews_desc',
+  'name_asc',
+]);
+
+export function sanitizeSegmentFilters(raw: unknown): Record<string, unknown> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const obj = raw as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+
+  if (typeof obj.search === 'string' && obj.search.trim()) {
+    out.search = sanitizeString(obj.search, 120);
+  }
+  if (typeof obj.campaignId === 'string' && (obj.campaignId === 'all' || isValidId(obj.campaignId))) {
+    out.campaignId = obj.campaignId;
+  }
+  if (
+    typeof obj.status === 'string' &&
+    (obj.status === 'all' || ALLOWED_LEAD_STATUSES.includes(obj.status as LeadStatus))
+  ) {
+    out.status = obj.status;
+  }
+  if (typeof obj.signal === 'string' && ALLOWED_SIGNALS.has(obj.signal)) {
+    out.signal = obj.signal;
+  }
+  if (typeof obj.hasEmail === 'boolean' && obj.hasEmail) out.hasEmail = true;
+  if (typeof obj.hasWebsite === 'boolean' && obj.hasWebsite) out.hasWebsite = true;
+  if (typeof obj.hasPhone === 'boolean' && obj.hasPhone) out.hasPhone = true;
+  if (typeof obj.city === 'string' && obj.city.trim()) {
+    out.city = sanitizeString(obj.city, 120);
+  }
+  if (typeof obj.tag === 'string' && obj.tag.trim()) {
+    out.tag = sanitizeString(obj.tag, 40);
+  }
+  if (typeof obj.ratingFilter === 'string' && ALLOWED_RATING_FILTERS.has(obj.ratingFilter)) {
+    out.ratingFilter = obj.ratingFilter;
+  }
+  if (typeof obj.sortBy === 'string' && ALLOWED_SORT_KEYS.has(obj.sortBy)) {
+    out.sortBy = obj.sortBy;
+  }
+
+  return out;
+}
+

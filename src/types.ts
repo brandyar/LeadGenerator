@@ -158,3 +158,81 @@ export interface WebsiteEnrichmentEntry {
   emails?: string[];
   socialLinks?: string[];
 }
+
+export type OpportunitySignalId =
+  | 'no_website'
+  | 'low_reputation'
+  | 'missing_socials'
+  | 'verified_email'
+  | 'multi_channel';
+
+export type LeadSortKey =
+  | 'newest'
+  | 'score_desc'
+  | 'score_asc'
+  | 'rating_desc'
+  | 'reviews_desc'
+  | 'name_asc';
+
+export type RatingRangeFilter = 'all' | '4.5_plus' | '4.0_plus' | 'under_4.2';
+
+export interface SavedSegmentFilters {
+  search?: string;
+  campaignId?: string;
+  status?: LeadStatus | 'all';
+  signal?: OpportunitySignalId | 'all';
+  hasEmail?: boolean;
+  hasWebsite?: boolean;
+  hasPhone?: boolean;
+  city?: string;
+  tag?: string;
+  ratingFilter?: RatingRangeFilter;
+  sortBy?: LeadSortKey;
+}
+
+export interface SavedSegmentRecord {
+  id: string;
+  owner_id: string;
+  name: string;
+  filters: SavedSegmentFilters;
+  date_created: string;
+}
+
+export type PlanTier = 'free' | 'pro' | 'agency';
+
+export interface PlanLimits {
+  plan: PlanTier;
+  label: string;
+  monthlyLeads: number;
+  maxCampaigns: number;
+  maxActiveTokens: number;
+  maxSavedSegments: number;
+  maxExportRows: number;
+}
+
+export interface AccountUsageSummary {
+  plan: PlanTier;
+  plan_label: string;
+  limits: PlanLimits;
+  leads_this_month: number;
+  remaining_leads_this_month: number;
+  total_leads: number;
+  campaigns_count: number;
+  active_tokens: number;
+  saved_views_count: number;
+  month_resets_at: string;
+  extension_origin_pinned: boolean;
+}
+
+export interface ExtensionEntitlements {
+  ok: boolean;
+  plan: PlanTier;
+  plan_label: string;
+  limits: PlanLimits;
+  leads_this_month: number;
+  remaining_leads_this_month: number;
+  active_tokens: number;
+  can_collect: boolean;
+  month_resets_at: string;
+  message?: string;
+}

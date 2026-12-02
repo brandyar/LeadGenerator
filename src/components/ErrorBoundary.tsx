@@ -44,6 +44,8 @@ export class ErrorBoundary extends React.Component<
 
   render() {
     if (this.state.hasError) {
+      const isFa =
+        typeof document !== 'undefined' && document.documentElement.lang === 'fa';
       return (
         <div className="bg-white border border-slate-200 rounded-xl p-8 max-w-lg mx-auto my-8 text-center space-y-4">
           <div className="w-10 h-10 rounded-full bg-amber-50 border border-amber-200 text-amber-600 flex items-center justify-center mx-auto">
@@ -51,7 +53,9 @@ export class ErrorBoundary extends React.Component<
           </div>
           <div className="space-y-1.5">
             <h2 className="text-sm font-bold text-slate-900">
-              Something went wrong displaying this section
+              {isFa
+                ? 'در نمایش این بخش مشکلی پیش آمد'
+                : 'Something went wrong displaying this section'}
             </h2>
             <p className="text-xs text-slate-500 leading-relaxed break-words">
               {this.state.message}
@@ -64,14 +68,14 @@ export class ErrorBoundary extends React.Component<
               className="h-9 px-4 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors inline-flex items-center gap-1.5"
             >
               <RotateCcw className="w-3.5 h-3.5" />
-              <span>Try Again</span>
+              <span>{isFa ? 'تلاش مجدد' : 'Try Again'}</span>
             </button>
             <button
               type="button"
               onClick={() => window.location.reload()}
               className="h-9 px-4 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors"
             >
-              Reload Page
+              {isFa ? 'بارگذاری مجدد صفحه' : 'Reload Page'}
             </button>
           </div>
         </div>

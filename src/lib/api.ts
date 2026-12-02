@@ -1,9 +1,12 @@
 import type {
+  AccountUsageSummary,
   CloudUser,
   ExtensionSyncLeadInput,
   ExtensionTokenRecord,
   LeadRecord,
   LeadStatus,
+  SavedSegmentFilters,
+  SavedSegmentRecord,
   ScrapeCampaign,
   SyncLogRecord,
   WebsiteEnrichmentEntry,
@@ -119,6 +122,10 @@ export function logoutAccount(): Promise<{ ok: boolean }> {
   return apiRequest('/api/auth/logout', { method: 'POST' });
 }
 
+export function fetchAccountUsage(): Promise<{ data: AccountUsageSummary }> {
+  return apiRequest('/api/account/usage');
+}
+
 export function fetchCampaigns(): Promise<{ data: ScrapeCampaign[] }> {
   return apiRequest('/api/campaigns');
 }
@@ -162,6 +169,59 @@ export function deleteLead(id: string): Promise<{ ok: boolean }> {
   return apiRequest(`/api/leads/${encodeURIComponent(id)}`, { method: 'DELETE' });
 }
 
+export function bulkUpdateLeads(payload: {
+  lead_ids: string[];
+  lead_status?: LeadStatus;
+  add_tag?: string;
+  remove_tag?: string;
+}): Promise<{ data: LeadRecord[]; updatedCount: number }> {
+  return apiRequest('/api/leads/bulk-update', {
+    method: 'POST',
+    body: payload,
+  });
+}
+
+export function bulkDeleteLeads(
+  leadIds: string[]
+): Promise<{ ok: boolean; deletedCount: number }> {
+  return apiRequest('/api/leads/bulk-delete', {
+    method: 'POST',
+    body: { lead_ids: leadIds },
+  });
+}
+
+export function deduplicateLeads(): Promise<{
+  ok: boolean;
+  mergedGroups: number;
+  removedCount: number;
+  remainingCount: number;
+}> {
+  return apiRequest('/api/leads/deduplicate', { method: 'POST' });
+}
+
+export function fetchSavedSegments(): Promise<{
+  data: SavedSegmentRecord[];
+  cloudBacked: boolean;
+}> {
+  return apiRequest('/api/segments');
+}
+
+export function createSavedSegment(payload: {
+  name: string;
+  filters: SavedSegmentFilters;
+}): Promise<{
+  data: SavedSegmentRecord | null;
+  cloudBacked: boolean;
+}> {
+  return apiRequest('/api/segments', { method: 'POST', body: payload });
+}
+
+export function deleteSavedSegment(
+  id: string
+): Promise<{ ok: boolean; cloudBacked: boolean }> {
+  return apiRequest(`/api/segments/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
 export function fetchExtensionTokens(): Promise<{ data: ExtensionTokenRecord[] }> {
   return apiRequest('/api/tokens');
 }
@@ -196,6 +256,7 @@ export function sendExtensionSyncTest(
   receivedCount: number;
   insertedCount: number;
   updatedCount: number;
+  quotaSkippedCount?: number;
 }> {
   return apiRequest('/api/extension/sync', {
     method: 'POST',
@@ -241,89 +302,62 @@ export function formatShortDate(iso: string | null | undefined): string {
   }).format(d);
 }
 
-export function exportLeadsToCsv(leads: LeadRecord[]) {
-  const headers = [
-    'Business Name',
-    'Category',
-    'Phone Number',
-    'Website',
-    'Address',
-    'City',
-    'Country',
-    'Rating',
-    'Reviews Count',
-    'Opening Hours',
-    'Google Maps Description',
-    'Website Page Title',
-    'Website Description',
-    'Primary Email',
-    'Public Emails',
-    'Social Profiles',
-    'Instagram',
-    'LinkedIn',
-    'Facebook',
-    'YouTube',
-    'TikTok',
-    'X / Twitter',
-    'Website Checked At',
-    'Google Maps URL',
-    'Keyword',
-    'CRM Status',
-    'Notes',
-    'Scraped At',
-  ];
-
-  const escapeCsv = (val: unknown) => {
-    const str = String(val ?? '');
-    if (/[",\n\r]/.test(str)) {
-      return `"${str.replace(/"/g, '""')}"`;
-    }
-    return str;
+export async function downloadServerLeadsCsv(params: {
+  leadIds?: string[];
+  campaignId?: string;
+  filenamePrefix?: string;
+}): Promise<{
+  exportedCount: number;
+  totalRequested: number;
+  exportLimit: number;
+  truncated: boolean;
+  planLabel: string;
+}> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    'X-Requested-With': 'MapLeadCloud',
   };
+  if (memoryAuthToken) {
+    headers.Authorization = `Bearer ${memoryAuthToken}`;
+  }
 
-  const rows = leads.map((lead) =>
-    [
-      lead.business_name,
-      lead.category,
-      lead.phone,
-      lead.website,
-      lead.address,
-      lead.city,
-      lead.country,
-      lead.rating ?? '',
-      lead.reviews_count ?? '',
-      lead.opening_hours,
-      lead.description,
-      lead.website_page_title,
-      lead.website_description,
-      lead.primary_email,
-      lead.emails.join('; '),
-      lead.social_links.join('; '),
-      lead.instagram_url,
-      lead.linkedin_url,
-      lead.facebook_url,
-      lead.youtube_url,
-      lead.tiktok_url,
-      lead.twitter_url,
-      lead.website_checked_at ?? '',
-      lead.google_maps_url,
-      lead.keyword,
-      LEAD_STATUS_META[lead.lead_status]?.label || lead.lead_status,
-      lead.notes,
-      lead.scraped_at,
-    ]
-      .map(escapeCsv)
-      .join(',')
-  );
+  const res = await fetch('/api/leads/export', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers,
+    body: JSON.stringify({
+      lead_ids: params.leadIds,
+      campaign_id: params.campaignId,
+    }),
+  });
 
-  const csvContent = '\uFEFF' + [headers.map(escapeCsv).join(','), ...rows].join('\r\n');
-  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    throw new Error(data.error || `Export failed (${res.status})`);
+  }
+
+  const exportedCount = Number(res.headers.get('X-Export-Row-Count') || '0');
+  const totalRequested = Number(res.headers.get('X-Export-Total-Requested') || '0');
+  const exportLimit = Number(res.headers.get('X-Export-Limit') || '0');
+  const truncated = res.headers.get('X-Export-Truncated') === '1';
+  const planLabel = res.headers.get('X-Plan-Label') || 'Free';
+
+  const blob = await res.blob();
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
+  const prefix = params.filenamePrefix || 'maplead-cloud-export';
   a.href = url;
-  a.download = `maplead-cloud-export-${new Date().toISOString().slice(0, 10)}.csv`;
+  a.download = `${prefix}-${new Date().toISOString().slice(0, 10)}.csv`;
   document.body.appendChild(a);
   a.click();
   a.remove();
   URL.revokeObjectURL(url);
+
+  return {
+    exportedCount,
+    totalRequested,
+    exportLimit,
+    truncated,
+    planLabel,
+  };
 }

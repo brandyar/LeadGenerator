@@ -10,8 +10,14 @@ import {
   Plus,
   Trash2,
 } from 'lucide-react';
-import type { CloudUser, ExtensionTokenRecord, SyncLogRecord } from '../types';
-import { formatShortDate, sendExtensionSyncTest } from '../lib/api';
+import type {
+  AccountUsageSummary,
+  CloudUser,
+  ExtensionTokenRecord,
+  SyncLogRecord,
+} from '../types';
+import { sendExtensionSyncTest } from '../lib/api';
+import { useI18n } from '../lib/i18n';
 
 interface ExtensionBridgeStatus {
   installed: boolean;
@@ -22,6 +28,7 @@ interface ExtensionBridgeStatus {
 
 interface ExtensionSyncViewProps {
   user: CloudUser;
+  accountUsage: AccountUsageSummary | null;
   tokens: ExtensionTokenRecord[];
   syncLogs: SyncLogRecord[];
   downloadingExtension: boolean;
@@ -40,6 +47,7 @@ function safeDisplay(value: unknown, fallback = '—'): string {
 
 export function ExtensionSyncView({
   user,
+  accountUsage,
   tokens,
   syncLogs,
   downloadingExtension,
@@ -48,6 +56,7 @@ export function ExtensionSyncView({
   onRevokeToken,
   onAfterSyncTest,
 }: ExtensionSyncViewProps) {
+  const { t, formatDate, getPlanLabel } = useI18n();
   const safeTokens = Array.isArray(tokens)
     ? tokens.filter(
         (t): t is ExtensionTokenRecord => Boolean(t && typeof t === 'object')
@@ -162,7 +171,7 @@ export function ExtensionSyncView({
             pendingPairIdRef.current = null;
             resolve({
               ok: false,
-              error: 'Extension did not respond. Make sure it is enabled and refresh this page.',
+              error: t('ext.pairTimeout'),
             });
           }
         }, 4000);
@@ -186,7 +195,7 @@ export function ExtensionSyncView({
       });
 
       if (!pairResult.ok) {
-        setPairFeedback(pairResult.error || 'Could not pair with Chrome extension.');
+        setPairFeedback(pairResult.error || t('ext.pairFail'));
       } else {
         setExtStatus((prev) => ({
           installed: true,
@@ -194,11 +203,11 @@ export function ExtensionSyncView({
           userEmail: pairResult.userEmail || user.email,
           version: prev?.version || '1.0.0',
         }));
-        setPairFeedback(`Extension connected automatically as ${user.email}.`);
+        setPairFeedback(t('ext.pairSuccess', { email: user.email }));
       }
     } catch (err) {
       setPairFeedback(
-        err instanceof Error ? err.message : 'Failed to connect Chrome extension.'
+        err instanceof Error ? err.message : t('toast.extConnectFail')
       );
     } finally {
       setPairing(false);
@@ -226,7 +235,7 @@ export function ExtensionSyncView({
       setTestToken(res.plain_token);
       setLabel('');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to create token.');
+      setError(err instanceof Error ? err.message : t('toast.extConnectFail'));
     } finally {
       setCreating(false);
     }
@@ -234,7 +243,7 @@ export function ExtensionSyncView({
 
   async function handleRunLiveSyncTest() {
     if (!testToken.trim()) {
-      setTestResult('Create a sync token below or paste an existing mlk_ token first.');
+      setTestResult(t('ext.testNeedToken'));
       return;
     }
     setTesting(true);
@@ -307,11 +316,15 @@ export function ExtensionSyncView({
       });
 
       setTestResult(
-        `Sync succeeded: ${result.receivedCount} received (${result.insertedCount} inserted, ${result.updatedCount} updated).`
+        t('ext.testSuccess', {
+          received: result.receivedCount,
+          inserted: result.insertedCount,
+          updated: result.updatedCount,
+        })
       );
       await onAfterSyncTest();
     } catch (err) {
-      setTestResult(err instanceof Error ? err.message : 'Sync test failed.');
+      setTestResult(err instanceof Error ? err.message : t('ext.testFail'));
     } finally {
       setTesting(false);
     }
@@ -330,13 +343,10 @@ export function ExtensionSyncView({
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
           <div className="space-y-2 max-w-2xl">
             <h2 className="text-base font-bold text-slate-900">
-              Install &amp; Connect Chrome Extension
+              {t('ext.title')}
             </h2>
             <p className="text-xs text-slate-500 leading-relaxed">
-              The extension package is universal and contains no personal credentials — ready for
-              Chrome Web Store or local installation. Once installed, simply click{' '}
-              <span className="font-medium text-slate-700">Cloud</span> in the side panel to sign
-              in on this website and connect your account automatically.
+              {t('ext.subtitle')}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-3 shrink-0">
@@ -350,10 +360,10 @@ export function ExtensionSyncView({
                 <Link2 className="w-4 h-4" />
                 <span>
                   {pairing
-                    ? 'Connecting...'
+                    ? t('ext.connecting')
                     : isConnectedToCurrentAccount
-                      ? 'Reconnect Extension'
-                      : 'Connect to This Account'}
+                      ? t('ext.reconnect')
+                      : t('ext.connectAccount')}
                 </span>
               </button>
             )}
@@ -365,7 +375,7 @@ export function ExtensionSyncView({
             >
               <Download className="w-4 h-4" />
               <span>
-                {downloadingExtension ? 'Preparing Package...' : 'Download Extension (.zip)'}
+                {downloadingExtension ? t('ext.preparingPkg') : t('ext.downloadZip')}
               </span>
             </button>
           </div>
@@ -377,10 +387,16 @@ export function ExtensionSyncView({
               <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
               <span>
                 {isConnectedToCurrentAccount
-                  ? `Chrome Extension v${extStatus.version} is connected to ${user.email}.`
+                  ? t('ext.statusConnected', {
+                      version: extStatus.version,
+                      email: user.email,
+                    })
                   : extStatus.connected && extStatus.userEmail
-                    ? `Chrome Extension v${extStatus.version} is currently connected to ${extStatus.userEmail}. Click "Connect to This Account" to switch.`
-                    : `Chrome Extension v${extStatus.version} detected in this browser. Click "Connect to This Account" to link automatically.`}
+                    ? t('ext.statusOther', {
+                        version: extStatus.version,
+                        email: extStatus.userEmail,
+                      })
+                    : t('ext.statusDetected', { version: extStatus.version })}
               </span>
             </div>
           </div>
@@ -394,51 +410,59 @@ export function ExtensionSyncView({
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-2 border-t border-slate-100 text-xs">
           <div className="space-y-1">
-            <div className="font-semibold text-slate-900">1. Install Extension</div>
+            <div className="font-semibold text-slate-900">{t('ext.step1Title')}</div>
             <p className="text-slate-500 leading-relaxed">
-              Install from the Chrome Web Store, or unzip the downloaded package and load it in{' '}
-              <span className="font-mono text-slate-700">chrome://extensions</span>.
+              {t('ext.step1Desc')}{' '}
+              <span dir="ltr" className="font-mono text-slate-700 inline-block">
+                chrome://extensions
+              </span>
             </p>
           </div>
           <div className="space-y-1">
-            <div className="font-semibold text-slate-900">2. Click Cloud in Side Panel</div>
-            <p className="text-slate-500 leading-relaxed">
-              Click <span className="font-medium text-slate-700">Cloud</span> in the extension —
-              it opens this website (or switches to your open tab) and connects right after sign-in.
-            </p>
+            <div className="font-semibold text-slate-900">{t('ext.step2Title')}</div>
+            <p className="text-slate-500 leading-relaxed">{t('ext.step2Desc')}</p>
           </div>
           <div className="space-y-1">
-            <div className="font-semibold text-slate-900">3. Sync Leads Anytime</div>
-            <p className="text-slate-500 leading-relaxed">
-              Extract businesses on Google Maps, run website enrichment, and push leads straight
-              into your account in one click.
-            </p>
+            <div className="font-semibold text-slate-900">{t('ext.step3Title')}</div>
+            <p className="text-slate-500 leading-relaxed">{t('ext.step3Desc')}</p>
           </div>
         </div>
       </div>
 
       {/* Section 2: Connected Devices & Sync Tokens */}
       <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
-        <div>
-          <h2 className="text-sm font-bold text-slate-900">
-            Connected Browsers &amp; Sync Tokens
-          </h2>
-          <p className="text-xs text-slate-500 mt-1 leading-relaxed">
-            Every downloaded extension, in-extension sign-in, and manual token is listed below.
-            Revoke any browser connection immediately at any time.
-          </p>
+        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-bold text-slate-900">{t('ext.tokensTitle')}</h2>
+            <p className="text-xs text-slate-500 mt-1 leading-relaxed">
+              {t('ext.tokensSubtitle')}
+            </p>
+          </div>
+          {accountUsage && (
+            <div className="text-end shrink-0">
+              <div className="text-xs font-semibold font-mono tabular-nums text-slate-900">
+                {t('ext.browsersCount', {
+                  used: safeTokens.length,
+                  max: accountUsage.limits.maxActiveTokens,
+                })}
+              </div>
+              <div className="text-[11px] text-slate-400">
+                {t('ext.planLimitLabel', { plan: getPlanLabel(accountUsage.plan_label) })}
+              </div>
+            </div>
+          )}
         </div>
 
         {safeTokens.length > 0 ? (
           <div className="border border-slate-200 rounded-lg overflow-x-auto">
-            <table className="w-full text-left border-collapse text-xs">
+            <table className="w-full text-start border-collapse text-xs">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50/70 text-[11px] text-slate-500">
-                  <th className="py-2.5 px-4 font-medium">Connection / Device</th>
-                  <th className="py-2.5 px-4 font-medium">Token Prefix</th>
-                  <th className="py-2.5 px-4 font-medium text-right">Total Synced</th>
-                  <th className="py-2.5 px-4 font-medium">Last Used</th>
-                  <th className="py-2.5 px-4 font-medium text-right">Action</th>
+                  <th className="py-2.5 px-4 font-medium text-start">{t('ext.colDevice')}</th>
+                  <th className="py-2.5 px-4 font-medium text-start">{t('ext.colPrefix')}</th>
+                  <th className="py-2.5 px-4 font-medium text-end">{t('ext.colTotalSynced')}</th>
+                  <th className="py-2.5 px-4 font-medium text-start">{t('ext.colLastUsed')}</th>
+                  <th className="py-2.5 px-4 font-medium text-end">{t('ext.colAction')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -449,15 +473,15 @@ export function ExtensionSyncView({
                       <span>{safeDisplay(tok.label, 'Chrome Extension')}</span>
                     </td>
                     <td className="py-3 px-4 font-mono text-slate-600">
-                      {safeDisplay(tok.token_prefix)}
+                      <span dir="ltr">{safeDisplay(tok.token_prefix)}</span>
                     </td>
-                    <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-800">
+                    <td className="py-3 px-4 text-end font-mono tabular-nums text-slate-800">
                       {safeDisplay(tok.total_synced, '0')}
                     </td>
                     <td className="py-3 px-4 text-slate-500">
-                      {formatShortDate(tok.last_used_at)}
+                      {formatDate(tok.last_used_at)}
                     </td>
-                    <td className="py-3 px-4 text-right">
+                    <td className="py-3 px-4 text-end">
                       {typeof tok.id === 'string' && tok.id ? (
                         <button
                           type="button"
@@ -465,7 +489,7 @@ export function ExtensionSyncView({
                           className="text-red-600 hover:text-red-800 inline-flex items-center gap-1"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
-                          <span>Revoke</span>
+                          <span>{t('ext.revoke')}</span>
                         </button>
                       ) : (
                         <span className="text-slate-400">—</span>
@@ -477,16 +501,13 @@ export function ExtensionSyncView({
             </table>
           </div>
         ) : (
-          <p className="text-xs text-slate-400">
-            No active browser connections yet. Download the extension above or sign in from the
-            extension side panel.
-          </p>
+          <p className="text-xs text-slate-400">{t('ext.noTokens')}</p>
         )}
 
         {/* Optional Manual Token Generator */}
         <div className="pt-4 border-t border-slate-100 space-y-3">
           <div className="text-xs font-semibold text-slate-800">
-            Generate a Manual Token (Optional)
+            {t('ext.manualTitle')}
           </div>
           <form onSubmit={handleGenerateToken} className="flex flex-col sm:flex-row gap-3">
             <input
@@ -494,16 +515,32 @@ export function ExtensionSyncView({
               required
               value={label}
               onChange={(e) => setLabel(e.target.value)}
-              placeholder="Device or browser label (e.g. Office Chrome)"
-              className="flex-1 h-10 px-3 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
+              disabled={
+                Boolean(
+                  accountUsage &&
+                    safeTokens.length >= accountUsage.limits.maxActiveTokens
+                )
+              }
+              placeholder={
+                accountUsage && safeTokens.length >= accountUsage.limits.maxActiveTokens
+                  ? t('ext.limitPlaceholder')
+                  : t('ext.labelPlaceholder')
+              }
+              className="flex-1 h-10 px-3 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600 disabled:bg-slate-50 disabled:text-slate-400"
             />
             <button
               type="submit"
-              disabled={creating}
-              className="h-10 px-4 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-60 transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
+              disabled={
+                creating ||
+                Boolean(
+                  accountUsage &&
+                    safeTokens.length >= accountUsage.limits.maxActiveTokens
+                )
+              }
+              className="h-10 px-4 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50 transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
             >
               <Plus className="w-3.5 h-3.5" />
-              <span>{creating ? 'Generating...' : 'Generate Token'}</span>
+              <span>{creating ? t('ext.generating') : t('ext.generateToken')}</span>
             </button>
           </form>
 
@@ -517,7 +554,7 @@ export function ExtensionSyncView({
             <div className="p-4 rounded-lg bg-slate-900 text-slate-100 space-y-2.5">
               <div className="flex items-center justify-between gap-4">
                 <span className="text-xs font-medium text-amber-300">
-                  Copy this token now — it will only be displayed once:
+                  {t('ext.copyOnceWarning')}
                 </span>
                 <button
                   type="button"
@@ -527,17 +564,20 @@ export function ExtensionSyncView({
                   {copiedKey === 'fresh-token' ? (
                     <>
                       <Check className="w-3.5 h-3.5 text-emerald-400" />
-                      <span>Copied</span>
+                      <span>{t('drawer.copied')}</span>
                     </>
                   ) : (
                     <>
                       <Copy className="w-3.5 h-3.5" />
-                      <span>Copy Token</span>
+                      <span>{t('ext.copyToken')}</span>
                     </>
                   )}
                 </button>
               </div>
-              <div className="font-mono text-xs text-slate-200 bg-slate-950/70 px-3 py-2 rounded break-all select-all">
+              <div
+                dir="ltr"
+                className="font-mono text-xs text-slate-200 bg-slate-950/70 px-3 py-2 rounded break-all select-all text-start"
+              >
                 {freshToken}
               </div>
             </div>
@@ -548,48 +588,41 @@ export function ExtensionSyncView({
       {/* Section 3: Server URL + Live Sync Test */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         <div className="lg:col-span-6 bg-white border border-slate-200 rounded-xl p-6 space-y-4">
-          <h3 className="text-sm font-bold text-slate-900">
-            Workspace Domain
-          </h3>
-          <p className="text-xs text-slate-500 leading-relaxed">
-            This domain is embedded automatically when you download the extension. If you install
-            the extension manually from source, you can sign in using this server URL under{' '}
-            <span className="font-medium text-slate-700">Server URL &amp; Manual Token</span>.
-          </p>
+          <h3 className="text-sm font-bold text-slate-900">{t('ext.domainTitle')}</h3>
+          <p className="text-xs text-slate-500 leading-relaxed">{t('ext.domainDesc')}</p>
 
           <div className="space-y-2">
             <div className="flex items-center justify-between text-[11px] text-slate-500">
-              <span>Cloud App URL</span>
+              <span>{t('ext.cloudAppUrl')}</span>
               <button
                 type="button"
                 onClick={() => copyText('app-url', cloudAppUrl)}
                 className="text-blue-600 hover:underline"
               >
-                {copiedKey === 'app-url' ? 'Copied' : 'Copy URL'}
+                {copiedKey === 'app-url' ? t('drawer.copied') : t('ext.copyUrl')}
               </button>
             </div>
-            <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 font-mono text-[11px] text-slate-800 break-all">
+            <div
+              dir="ltr"
+              className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 font-mono text-[11px] text-slate-800 break-all text-start"
+            >
               {cloudAppUrl}
             </div>
           </div>
         </div>
 
         <div className="lg:col-span-6 bg-white border border-slate-200 rounded-xl p-6 space-y-4">
-          <h3 className="text-sm font-bold text-slate-900">
-            Test Cloud Sync
-          </h3>
-          <p className="text-xs text-slate-500 leading-relaxed">
-            Verify end-to-end ingestion by sending a sample batch of 2 enriched leads into your
-            account.
-          </p>
+          <h3 className="text-sm font-bold text-slate-900">{t('ext.testTitle')}</h3>
+          <p className="text-xs text-slate-500 leading-relaxed">{t('ext.testDesc')}</p>
 
           <div className="space-y-3">
             <div>
               <label className="block text-xs text-slate-600 mb-1">
-                Sync Token (mlk_...)
+                {t('ext.syncTokenLabel')}
               </label>
               <input
                 type="password"
+                dir="ltr"
                 value={testToken}
                 onChange={(e) => setTestToken(e.target.value)}
                 placeholder="mlk_..."
@@ -599,7 +632,7 @@ export function ExtensionSyncView({
 
             <div>
               <label className="block text-xs text-slate-600 mb-1">
-                Target Campaign Name
+                {t('ext.targetCampaignLabel')}
               </label>
               <input
                 type="text"
@@ -615,8 +648,8 @@ export function ExtensionSyncView({
               disabled={testing}
               className="h-9 px-4 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-60 transition-colors inline-flex items-center gap-1.5"
             >
-              <Play className="w-3.5 h-3.5" />
-              <span>{testing ? 'Sending test batch...' : 'Send Sample Sync Batch'}</span>
+              <Play className="w-3.5 h-3.5 rtl:rotate-180" />
+              <span>{testing ? t('ext.sendingTest') : t('ext.sendSampleBtn')}</span>
             </button>
 
             {testResult && (
@@ -632,38 +665,36 @@ export function ExtensionSyncView({
       {safeSyncLogs.length > 0 && (
         <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
           <div className="px-5 py-3.5 border-b border-slate-200">
-            <h3 className="text-xs font-bold text-slate-900">
-              Recent Sync Activity
-            </h3>
+            <h3 className="text-xs font-bold text-slate-900">{t('ext.logsTitle')}</h3>
           </div>
           <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse text-xs">
+            <table className="w-full text-start border-collapse text-xs">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50/70 text-[11px] text-slate-500">
-                  <th className="py-2.5 px-5 font-medium">Timestamp</th>
-                  <th className="py-2.5 px-4 font-medium text-right">Received</th>
-                  <th className="py-2.5 px-4 font-medium text-right">Inserted</th>
-                  <th className="py-2.5 px-4 font-medium text-right">Updated</th>
-                  <th className="py-2.5 px-5 font-medium text-right">Extension Version</th>
+                  <th className="py-2.5 px-5 font-medium text-start">{t('ext.colTimestamp')}</th>
+                  <th className="py-2.5 px-4 font-medium text-end">{t('ext.colReceived')}</th>
+                  <th className="py-2.5 px-4 font-medium text-end">{t('ext.colInserted')}</th>
+                  <th className="py-2.5 px-4 font-medium text-end">{t('ext.colUpdated')}</th>
+                  <th className="py-2.5 px-5 font-medium text-end">{t('ext.colVersion')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {safeSyncLogs.map((log, idx) => (
                   <tr key={safeDisplay(log.id, `log-${idx}`)}>
                     <td className="py-2.5 px-5 text-slate-600">
-                      {formatShortDate(log.date_created)}
+                      {formatDate(log.date_created)}
                     </td>
-                    <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-900">
+                    <td className="py-2.5 px-4 text-end font-mono tabular-nums text-slate-900">
                       {safeDisplay(log.received_count, '0')}
                     </td>
-                    <td className="py-2.5 px-4 text-right font-mono tabular-nums text-emerald-700">
+                    <td className="py-2.5 px-4 text-end font-mono tabular-nums text-emerald-700">
                       {safeDisplay(log.inserted_count, '0')}
                     </td>
-                    <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-500">
+                    <td className="py-2.5 px-4 text-end font-mono tabular-nums text-slate-500">
                       {safeDisplay(log.updated_count, '0')}
                     </td>
-                    <td className="py-2.5 px-5 text-right font-mono text-slate-500">
-                      {safeDisplay(log.extension_version, '1.0.0')}
+                    <td className="py-2.5 px-5 text-end font-mono text-slate-500">
+                      <span dir="ltr">{safeDisplay(log.extension_version, '1.0.0')}</span>
                     </td>
                   </tr>
                 ))}

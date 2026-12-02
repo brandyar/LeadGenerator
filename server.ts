@@ -7,19 +7,28 @@ import type {
   CloudUser,
   ExtensionSyncLeadInput,
   LeadStatus,
+  SavedSegmentFilters,
   WebsiteEnrichmentEntry,
 } from './src/types.ts';
 import {
   checkDirectusHealth,
+  directusBulkDeleteLeads,
+  directusBulkUpdateLeads,
   directusCreateCampaign,
   directusCreateLead,
+  directusCreateSegment,
   directusCreateToken,
+  directusDeduplicateLeads,
   directusDeleteCampaign,
   directusDeleteLead,
+  directusDeleteSegment,
+  directusGetAccountUsage,
+  directusGetExtensionEntitlements,
   directusGetMe,
   directusIngestExtensionBatch,
   directusListCampaigns,
   directusListLeads,
+  directusListSegments,
   directusListSyncLogs,
   directusListTokens,
   directusLogin,
@@ -31,15 +40,23 @@ import {
   isDirectusConfigured,
 } from './server/directusClient.ts';
 import {
+  sandboxBulkDeleteLeads,
+  sandboxBulkUpdateLeads,
   sandboxCreateCampaign,
   sandboxCreateLead,
+  sandboxCreateSegment,
   sandboxCreateToken,
+  sandboxDeduplicateLeads,
   sandboxDeleteCampaign,
   sandboxDeleteLead,
+  sandboxDeleteSegment,
+  sandboxGetAccountUsage,
+  sandboxGetExtensionEntitlements,
   sandboxGetMe,
   sandboxIngestExtensionBatch,
   sandboxListCampaigns,
   sandboxListLeads,
+  sandboxListSegments,
   sandboxListSyncLogs,
   sandboxListTokens,
   sandboxLogin,
@@ -49,11 +66,18 @@ import {
   sandboxUpdateLead,
 } from './server/sandboxStore.ts';
 import {
+  buildServerLeadsCsv,
+  checkRateLimit,
+  isExtensionOriginPinned,
+} from './server/plans.ts';
+import {
   ALLOWED_LEAD_STATUSES,
   generateExtensionToken,
   hashToken,
   isValidId,
+  sanitizeLeadIds,
   sanitizeLeadInput,
+  sanitizeSegmentFilters,
   sanitizeString,
 } from './server/validation.ts';
 import { buildExtensionZip } from './server/zipExtension.ts';
@@ -73,21 +97,80 @@ function extractBearerToken(req: Request): string | null {
   return token.length > 0 ? token : null;
 }
 
-function getAllowedExtensionOrigin(origin: string | undefined): string | null {
+function getAllowedExtensionOrigin(req: Request): string | null {
+  const origin = req.headers.origin;
   if (!origin) return null;
+
   const configured = (process.env.EXTENSION_ALLOWED_ORIGINS || '')
     .split(',')
     .map((item) => item.trim())
     .filter(Boolean);
 
   if (configured.length > 0) {
-    return configured.includes(origin) ? origin : null;
+    if (configured.includes(origin)) return origin;
+    // Also allow the web app's own origin (used by the built-in Live Sync Tester)
+    const appOrigin = resolvePublicAppOrigin(req);
+    if (appOrigin && origin === appOrigin) return origin;
+    return null;
   }
 
   if (/^chrome-extension:\/\/[a-p]{32}$/.test(origin)) {
     return origin;
   }
+  const appOrigin = resolvePublicAppOrigin(req);
+  if (appOrigin && origin === appOrigin) {
+    return origin;
+  }
   return null;
+}
+
+function enforceExtensionOrigin(req: Request, res: Response): boolean {
+  const allowedOrigin = getAllowedExtensionOrigin(req);
+  if (allowedOrigin) {
+    res.setHeader('Access-Control-Allow-Origin', allowedOrigin);
+    res.setHeader('Vary', 'Origin');
+    return true;
+  }
+  if (isExtensionOriginPinned()) {
+    res.status(403).json({
+      error:
+        'This extension build is not authorized. Please install the official MapLead extension from the Chrome Web Store.',
+    });
+    return false;
+  }
+  return true;
+}
+
+function getClientIp(req: Request): string {
+  const forwarded = req.headers['x-forwarded-for'];
+  if (typeof forwarded === 'string' && forwarded.trim()) {
+    return forwarded.split(',')[0].trim();
+  }
+  return req.ip || req.socket.remoteAddress || 'unknown';
+}
+
+function enforceRateLimit(
+  res: Response,
+  bucketKey: string,
+  maxRequests: number,
+  windowMs: number
+): boolean {
+  const result = checkRateLimit(bucketKey, maxRequests, windowMs);
+  if (!result.allowed) {
+    res.setHeader('Retry-After', String(result.retryAfterSeconds));
+    res.status(429).json({
+      error: `Too many requests. Please wait ${result.retryAfterSeconds}s and try again.`,
+    });
+    return false;
+  }
+  return true;
+}
+
+async function getOwnerUsage(req: AuthedRequest) {
+  const ownerId = req.authUser!.id;
+  return isDirectusConfigured()
+    ? await directusGetAccountUsage(ownerId, req.authToken!, req.authUser?.plan)
+    : sandboxGetAccountUsage(ownerId);
 }
 
 function resolvePublicAppOrigin(req: Request): string | null {
@@ -418,6 +501,9 @@ async function createServer() {
 
   // Auth routes
   app.post('/api/auth/register', async (req, res) => {
+    if (!enforceRateLimit(res, `auth:reg:${getClientIp(req)}`, 10, 15 * 60_000)) {
+      return;
+    }
     try {
       const email = sanitizeString(req.body?.email, 254).toLowerCase();
       const password = typeof req.body?.password === 'string' ? req.body.password : '';
@@ -459,6 +545,9 @@ async function createServer() {
   });
 
   app.post('/api/auth/login', async (req, res) => {
+    if (!enforceRateLimit(res, `auth:login:${getClientIp(req)}`, 25, 15 * 60_000)) {
+      return;
+    }
     try {
       const email = sanitizeString(req.body?.email, 254).toLowerCase();
       const password = typeof req.body?.password === 'string' ? req.body.password : '';
@@ -517,6 +606,17 @@ async function createServer() {
     res.json({ user: req.authUser });
   });
 
+  // Authoritative server-side plan & monthly quota summary
+  app.get('/api/account/usage', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const usage = await getOwnerUsage(req);
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ data: usage });
+    } catch (err) {
+      sendError(res, err, 'Failed to load account usage.');
+    }
+  });
+
   // Campaigns CRUD
   app.get('/api/campaigns', requireAuth, async (req: AuthedRequest, res) => {
     try {
@@ -537,6 +637,14 @@ async function createServer() {
 
       if (!name) {
         res.status(400).json({ error: 'Campaign name is required.' });
+        return;
+      }
+
+      const usage = await getOwnerUsage(req);
+      if (usage.campaigns_count >= usage.limits.maxCampaigns) {
+        res.status(402).json({
+          error: `Campaign limit reached (${usage.campaigns_count}/${usage.limits.maxCampaigns} on ${usage.plan_label} plan). Delete an older campaign or upgrade your plan.`,
+        });
         return;
       }
 
@@ -607,6 +715,14 @@ async function createServer() {
       const sanitized = sanitizeLeadInput(req.body as ExtensionSyncLeadInput);
       if (!sanitized) {
         res.status(400).json({ error: 'Business name is required.' });
+        return;
+      }
+
+      const usage = await getOwnerUsage(req);
+      if (usage.remaining_leads_this_month <= 0) {
+        res.status(402).json({
+          error: `Monthly lead limit reached (${usage.leads_this_month}/${usage.limits.monthlyLeads} on ${usage.plan_label} plan). Upgrade your plan to add more leads.`,
+        });
         return;
       }
 
@@ -706,6 +822,215 @@ async function createServer() {
     }
   });
 
+  // Bulk Leads Actions, Cross-Campaign Deduplication & Server-Gated CSV Export
+  app.post('/api/leads/bulk-update', requireAuth, async (req: AuthedRequest, res) => {
+    if (!enforceRateLimit(res, `bulk:${req.authUser!.id}`, 30, 60_000)) return;
+    try {
+      const leadIds = sanitizeLeadIds(req.body?.lead_ids, 200);
+      if (leadIds.length === 0) {
+        res.status(400).json({ error: 'Select at least one valid lead.' });
+        return;
+      }
+
+      const patch: { lead_status?: LeadStatus; add_tag?: string; remove_tag?: string } = {};
+      if (req.body?.lead_status !== undefined && req.body.lead_status !== '') {
+        if (!ALLOWED_LEAD_STATUSES.includes(req.body.lead_status)) {
+          res.status(400).json({ error: 'Invalid lead status.' });
+          return;
+        }
+        patch.lead_status = req.body.lead_status;
+      }
+      if (typeof req.body?.add_tag === 'string') {
+        const cleanAdd = sanitizeString(req.body.add_tag, 40);
+        if (cleanAdd) patch.add_tag = cleanAdd;
+      }
+      if (typeof req.body?.remove_tag === 'string') {
+        const cleanRemove = sanitizeString(req.body.remove_tag, 40);
+        if (cleanRemove) patch.remove_tag = cleanRemove;
+      }
+
+      if (!patch.lead_status && !patch.add_tag && !patch.remove_tag) {
+        res.status(400).json({ error: 'No bulk update action provided.' });
+        return;
+      }
+
+      const ownerId = req.authUser!.id;
+      const updated = isDirectusConfigured()
+        ? await directusBulkUpdateLeads(ownerId, req.authToken!, leadIds, patch)
+        : sandboxBulkUpdateLeads(ownerId, leadIds, patch);
+
+      res.json({ data: updated, updatedCount: updated.length });
+    } catch (err) {
+      sendError(res, err, 'Failed to bulk update leads.');
+    }
+  });
+
+  app.post('/api/leads/bulk-delete', requireAuth, async (req: AuthedRequest, res) => {
+    if (!enforceRateLimit(res, `bulk:${req.authUser!.id}`, 30, 60_000)) return;
+    try {
+      const leadIds = sanitizeLeadIds(req.body?.lead_ids, 200);
+      if (leadIds.length === 0) {
+        res.status(400).json({ error: 'Select at least one valid lead.' });
+        return;
+      }
+
+      const ownerId = req.authUser!.id;
+      const deletedCount = isDirectusConfigured()
+        ? await directusBulkDeleteLeads(ownerId, req.authToken!, leadIds)
+        : sandboxBulkDeleteLeads(ownerId, leadIds);
+
+      res.json({ ok: true, deletedCount });
+    } catch (err) {
+      sendError(res, err, 'Failed to bulk delete leads.');
+    }
+  });
+
+  app.post('/api/leads/deduplicate', requireAuth, async (req: AuthedRequest, res) => {
+    if (!enforceRateLimit(res, `dedupe:${req.authUser!.id}`, 10, 60_000)) return;
+    try {
+      const ownerId = req.authUser!.id;
+      const summary = isDirectusConfigured()
+        ? await directusDeduplicateLeads(ownerId, req.authToken!)
+        : sandboxDeduplicateLeads(ownerId);
+
+      res.json({ ok: true, ...summary });
+    } catch (err) {
+      sendError(res, err, 'Failed to merge duplicate leads.');
+    }
+  });
+
+  app.post('/api/leads/export', requireAuth, async (req: AuthedRequest, res) => {
+    if (!enforceRateLimit(res, `export:${req.authUser!.id}`, 15, 60_000)) return;
+    try {
+      const ownerId = req.authUser!.id;
+      const campaignId =
+        typeof req.body?.campaign_id === 'string' &&
+        req.body.campaign_id !== 'all' &&
+        isValidId(req.body.campaign_id)
+          ? req.body.campaign_id
+          : undefined;
+      const requestedIds = Array.isArray(req.body?.lead_ids)
+        ? sanitizeLeadIds(req.body.lead_ids, 5000)
+        : [];
+
+      const [usage, ownedLeads] = await Promise.all([
+        getOwnerUsage(req),
+        isDirectusConfigured()
+          ? directusListLeads(ownerId, req.authToken!, campaignId)
+          : Promise.resolve(sandboxListLeads(ownerId, campaignId)),
+      ]);
+
+      let targetLeads = ownedLeads;
+      if (requestedIds.length > 0) {
+        const orderIndex = new Map(requestedIds.map((id, idx) => [id, idx]));
+        targetLeads = ownedLeads
+          .filter((lead) => orderIndex.has(lead.id))
+          .sort((a, b) => (orderIndex.get(a.id) ?? 0) - (orderIndex.get(b.id) ?? 0));
+      }
+
+      if (targetLeads.length === 0) {
+        res.status(400).json({ error: 'No matching leads available to export.' });
+        return;
+      }
+
+      const maxRows = usage.limits.maxExportRows;
+      const truncated = targetLeads.length > maxRows;
+      const exportedLeads = truncated ? targetLeads.slice(0, maxRows) : targetLeads;
+      const csv = buildServerLeadsCsv(exportedLeads);
+      const dateSlug = new Date().toISOString().slice(0, 10);
+
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="maplead-cloud-export-${dateSlug}.csv"`
+      );
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('X-Export-Row-Count', String(exportedLeads.length));
+      res.setHeader('X-Export-Total-Requested', String(targetLeads.length));
+      res.setHeader('X-Export-Limit', String(maxRows));
+      res.setHeader('X-Export-Truncated', truncated ? '1' : '0');
+      res.setHeader('X-Plan-Label', usage.plan_label);
+      res.send(csv);
+    } catch (err) {
+      sendError(res, err, 'Failed to export leads.');
+    }
+  });
+
+  // Saved Segments / Smart Views CRUD
+  app.get('/api/segments', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const ownerId = req.authUser!.id;
+      if (isDirectusConfigured()) {
+        const result = await directusListSegments(ownerId, req.authToken!);
+        res.json(result);
+        return;
+      }
+      res.json({ data: sandboxListSegments(ownerId), cloudBacked: true });
+    } catch (err) {
+      sendError(res, err, 'Failed to load saved views.');
+    }
+  });
+
+  app.post('/api/segments', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const name = sanitizeString(req.body?.name, 100);
+      if (!name) {
+        res.status(400).json({ error: 'View name is required.' });
+        return;
+      }
+      const usage = await getOwnerUsage(req);
+      if (usage.saved_views_count >= usage.limits.maxSavedSegments) {
+        res.status(402).json({
+          error: `Saved view limit reached (${usage.saved_views_count}/${usage.limits.maxSavedSegments} on ${usage.plan_label} plan). Remove an old view or upgrade your plan.`,
+        });
+        return;
+      }
+      const filters = sanitizeSegmentFilters(req.body?.filters) as SavedSegmentFilters;
+      const ownerId = req.authUser!.id;
+
+      if (isDirectusConfigured()) {
+        const result = await directusCreateSegment(ownerId, req.authToken!, {
+          name,
+          filters,
+        });
+        res.status(result.cloudBacked ? 201 : 200).json(result);
+        return;
+      }
+      const created = sandboxCreateSegment(ownerId, { name, filters });
+      res.status(201).json({ data: created, cloudBacked: true });
+    } catch (err) {
+      sendError(res, err, 'Failed to save view.');
+    }
+  });
+
+  app.delete('/api/segments/:id', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const segmentId = req.params.id;
+      if (!isValidId(segmentId)) {
+        res.status(400).json({ error: 'Invalid view ID.' });
+        return;
+      }
+      const ownerId = req.authUser!.id;
+      if (isDirectusConfigured()) {
+        const result = await directusDeleteSegment(ownerId, req.authToken!, segmentId);
+        if (result.cloudBacked && !result.ok) {
+          res.status(404).json({ error: 'Saved view not found.' });
+          return;
+        }
+        res.json(result);
+        return;
+      }
+      const deleted = sandboxDeleteSegment(ownerId, segmentId);
+      if (!deleted) {
+        res.status(404).json({ error: 'Saved view not found.' });
+        return;
+      }
+      res.json({ ok: true, cloudBacked: true });
+    } catch (err) {
+      sendError(res, err, 'Failed to delete saved view.');
+    }
+  });
+
   // Extension Sync Tokens CRUD
   app.get('/api/tokens', requireAuth, async (req: AuthedRequest, res) => {
     try {
@@ -724,6 +1049,14 @@ async function createServer() {
       const label = sanitizeString(req.body?.label, 100);
       if (!label) {
         res.status(400).json({ error: 'Device or browser label is required.' });
+        return;
+      }
+
+      const usage = await getOwnerUsage(req);
+      if (usage.active_tokens >= usage.limits.maxActiveTokens) {
+        res.status(402).json({
+          error: `Connected browser limit reached (${usage.active_tokens}/${usage.limits.maxActiveTokens} on ${usage.plan_label} plan). Revoke an existing token or upgrade your plan.`,
+        });
         return;
       }
 
@@ -787,9 +1120,43 @@ async function createServer() {
     }
   });
 
+  // Chrome Extension Entitlements & Plan Quota Check
+  app.options('/api/extension/entitlements', (req, res) => {
+    const allowedOrigin = getAllowedExtensionOrigin(req);
+    if (allowedOrigin) {
+      res.setHeader('Access-Control-Allow-Origin', allowedOrigin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    }
+    res.sendStatus(204);
+  });
+
+  app.get('/api/extension/entitlements', async (req, res) => {
+    if (!enforceExtensionOrigin(req, res)) return;
+    try {
+      const rawToken = extractBearerToken(req);
+      if (!rawToken || !rawToken.startsWith('mlk_')) {
+        res.status(401).json({ error: 'Invalid extension sync token.' });
+        return;
+      }
+      const tokenHash = hashToken(rawToken);
+      if (!enforceRateLimit(res, `ext:ent:${tokenHash}`, 60, 60_000)) return;
+
+      const entitlements = isDirectusConfigured()
+        ? await directusGetExtensionEntitlements(tokenHash)
+        : sandboxGetExtensionEntitlements(tokenHash);
+
+      res.setHeader('Cache-Control', 'no-store');
+      res.json(entitlements);
+    } catch (err) {
+      sendError(res, err, 'Could not verify account entitlements.');
+    }
+  });
+
   // Chrome Extension Ingest Endpoint (accepts native content.js + popup.js storage shape)
   app.options('/api/extension/sync', (req, res) => {
-    const allowedOrigin = getAllowedExtensionOrigin(req.headers.origin);
+    const allowedOrigin = getAllowedExtensionOrigin(req);
     if (allowedOrigin) {
       res.setHeader('Access-Control-Allow-Origin', allowedOrigin);
       res.setHeader('Vary', 'Origin');
@@ -800,11 +1167,7 @@ async function createServer() {
   });
 
   app.post('/api/extension/sync', async (req, res) => {
-    const allowedOrigin = getAllowedExtensionOrigin(req.headers.origin);
-    if (allowedOrigin) {
-      res.setHeader('Access-Control-Allow-Origin', allowedOrigin);
-      res.setHeader('Vary', 'Origin');
-    }
+    if (!enforceExtensionOrigin(req, res)) return;
 
     try {
       const rawToken = extractBearerToken(req);
@@ -812,6 +1175,9 @@ async function createServer() {
         res.status(401).json({ error: 'Invalid extension sync token.' });
         return;
       }
+
+      const tokenHash = hashToken(rawToken);
+      if (!enforceRateLimit(res, `ext:sync:${tokenHash}`, 45, 60_000)) return;
 
       const rawLeads = req.body?.leads;
       if (!Array.isArray(rawLeads) || rawLeads.length === 0) {
@@ -854,7 +1220,6 @@ async function createServer() {
       const extensionVersion =
         sanitizeString(req.body?.extension_version, 40) || '1.0.0';
 
-      const tokenHash = hashToken(rawToken);
       const result = isDirectusConfigured()
         ? await directusIngestExtensionBatch({
             tokenHash,

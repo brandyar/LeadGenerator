@@ -7,7 +7,8 @@ import {
   Table2,
   X,
 } from 'lucide-react';
-import type { CloudUser } from '../types';
+import type { AccountUsageSummary, CloudUser } from '../types';
+import { type TranslationKey, useI18n } from '../lib/i18n';
 
 export type NavSection = 'leads' | 'campaigns' | 'extension';
 
@@ -15,6 +16,7 @@ interface SidebarProps {
   activeSection: NavSection;
   onSelectSection: (section: NavSection) => void;
   user: CloudUser;
+  accountUsage: AccountUsageSummary | null;
   leadsCount: number;
   campaignsCount: number;
   downloadingExtension: boolean;
@@ -26,18 +28,19 @@ interface SidebarProps {
 
 const NAV_ITEMS: Array<{
   id: NavSection;
-  label: string;
+  labelKey: TranslationKey;
   icon: React.ComponentType<{ className?: string }>;
 }> = [
-  { id: 'leads', label: 'Leads', icon: Table2 },
-  { id: 'campaigns', label: 'Campaigns', icon: FolderKanban },
-  { id: 'extension', label: 'Extension Sync', icon: Puzzle },
+  { id: 'leads', labelKey: 'nav.leads', icon: Table2 },
+  { id: 'campaigns', labelKey: 'nav.campaigns', icon: FolderKanban },
+  { id: 'extension', labelKey: 'nav.extension', icon: Puzzle },
 ];
 
 export function Sidebar({
   activeSection,
   onSelectSection,
   user,
+  accountUsage,
   leadsCount,
   campaignsCount,
   downloadingExtension,
@@ -46,16 +49,36 @@ export function Sidebar({
   mobileOpen,
   onCloseMobile,
 }: SidebarProps) {
+  const { t, getPlanLabel } = useI18n();
+
+  const monthlyPct = accountUsage
+    ? Math.min(
+        100,
+        Math.round(
+          (accountUsage.leads_this_month / Math.max(1, accountUsage.limits.monthlyLeads)) * 100
+        )
+      )
+    : 0;
+  const meterColor =
+    monthlyPct >= 100
+      ? 'bg-red-600'
+      : monthlyPct >= 80
+        ? 'bg-amber-500'
+        : 'bg-blue-600';
+
   const content = (
-    <aside className="w-[260px] bg-white border-r border-slate-200 flex flex-col h-full shrink-0">
+    <aside className="w-[260px] bg-white border-e border-slate-200 flex flex-col h-full shrink-0">
       <div className="h-16 px-5 border-b border-slate-200 flex items-center justify-between">
-        <span className="text-base font-bold tracking-tight text-slate-900 whitespace-nowrap">
-          MapLead Cloud
+        <span
+          dir="ltr"
+          className="text-base font-bold tracking-tight text-slate-900 whitespace-nowrap"
+        >
+          {t('app.brand')}
         </span>
         <button
           type="button"
           onClick={onCloseMobile}
-          aria-label="Close navigation"
+          aria-label={t('app.closeNav')}
           className="lg:hidden p-1.5 text-slate-500 hover:text-slate-900 rounded-md"
         >
           <X className="w-4 h-4" />
@@ -93,10 +116,11 @@ export function Sidebar({
                     isActive ? 'text-white' : 'text-slate-400'
                   }`}
                 />
-                <span className="truncate">{item.label}</span>
+                <span className="truncate">{t(item.labelKey)}</span>
               </span>
               {count !== null && (
                 <span
+                  dir="ltr"
                   className={`text-xs font-mono tabular-nums ${
                     isActive ? 'text-slate-300' : 'text-slate-400'
                   }`}
@@ -110,6 +134,40 @@ export function Sidebar({
       </nav>
 
       <div className="px-4 py-4 border-t border-slate-200 space-y-4">
+        {accountUsage && (
+          <div className="space-y-2">
+            <div className="flex items-baseline justify-between gap-2 text-xs">
+              <span className="font-semibold text-slate-800">
+                {t('sidebar.plan', { plan: getPlanLabel(accountUsage.plan_label) })}
+              </span>
+              <span dir="ltr" className="font-mono tabular-nums text-[11px] text-slate-600">
+                {accountUsage.leads_this_month.toLocaleString()} /{' '}
+                {accountUsage.limits.monthlyLeads.toLocaleString()}
+              </span>
+            </div>
+            <div className="h-1.5 w-full bg-slate-100 rounded-full overflow-hidden">
+              <div
+                className={`h-full rounded-full transition-all ${meterColor}`}
+                style={{ width: `${monthlyPct}%` }}
+              />
+            </div>
+            <div className="flex items-center justify-between text-[11px] text-slate-400">
+              <span>{t('sidebar.monthlyLeads')}</span>
+              <span className="font-mono tabular-nums">
+                {t(
+                  accountUsage.limits.maxActiveTokens === 1
+                    ? 'sidebar.browserSingular'
+                    : 'sidebar.browsers',
+                  {
+                    active: accountUsage.active_tokens,
+                    max: accountUsage.limits.maxActiveTokens,
+                  }
+                )}
+              </span>
+            </div>
+          </div>
+        )}
+
         <button
           type="button"
           onClick={onDownloadExtension}
@@ -118,7 +176,7 @@ export function Sidebar({
         >
           <Download className="w-3.5 h-3.5 text-blue-600 shrink-0" />
           <span>
-            {downloadingExtension ? 'Preparing ZIP...' : 'Download Extension'}
+            {downloadingExtension ? t('sidebar.preparingZip') : t('sidebar.downloadExt')}
           </span>
         </button>
 
@@ -127,17 +185,18 @@ export function Sidebar({
             <div className="text-xs font-semibold text-slate-900 truncate">
               {[user.first_name, user.last_name].filter(Boolean).join(' ') || user.email}
             </div>
-            <div className="text-[11px] font-mono text-slate-400 truncate">
+            <div dir="ltr" className="text-[11px] font-mono text-slate-400 truncate text-start">
               {user.email}
             </div>
           </div>
           <button
             type="button"
             onClick={onLogout}
-            title="Sign out"
+            title={t('sidebar.signOut')}
+            aria-label={t('sidebar.signOut')}
             className="p-2 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors shrink-0"
           >
-            <LogOut className="w-4 h-4" />
+            <LogOut className="w-4 h-4 rtl:rotate-180" />
           </button>
         </div>
       </div>

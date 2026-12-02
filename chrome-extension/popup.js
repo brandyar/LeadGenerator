@@ -9,12 +9,18 @@ document.addEventListener("DOMContentLoaded", async () => {
   const btnPause = document.getElementById("btnPause");
   const btnResume = document.getElementById("btnResume");
   const btnStop = document.getElementById("btnStop");
-  const btnExportCsv = document.getElementById("btnExportCsv");
-  const btnExportXlsx = document.getElementById("btnExportXlsx");
+  const btnOpenCloud = document.getElementById("btnOpenCloud");
   const btnEnrichWebsites = document.getElementById("btnEnrichWebsites");
   const btnEnrichLabel = document.getElementById("btnEnrichLabel");
   const btnDeduplicate = document.getElementById("btnDeduplicate");
   const btnClear = document.getElementById("btnClear");
+
+  const cloudQuotaStrip = document.getElementById("cloudQuotaStrip");
+  const quotaPlanLabel = document.getElementById("quotaPlanLabel");
+  const quotaCountLabel = document.getElementById("quotaCountLabel");
+  const btnQuotaAction = document.getElementById("btnQuotaAction");
+  const quotaTrack = document.getElementById("quotaTrack");
+  const quotaBarFill = document.getElementById("quotaBarFill");
 
   const statusBadge = document.getElementById("statusBadge");
   const displayActiveKeyword = document.getElementById("displayActiveKeyword");
@@ -31,9 +37,10 @@ document.addEventListener("DOMContentLoaded", async () => {
   const enrichmentCurrentSite = document.getElementById("enrichmentCurrentSite");
   const enrichmentResult = document.getElementById("enrichmentResult");
 
-  // Cloud Sync elements
+  // Cloud Sync & Header elements
   const btnCloudSettings = document.getElementById("btnCloudSettings");
   const btnThemeToggle = document.getElementById("btnThemeToggle");
+  const btnLangToggle = document.getElementById("btnLangToggle");
   const cloudToggleLabel = document.getElementById("cloudToggleLabel");
   const cloudSettingsPanel = document.getElementById("cloudSettingsPanel");
   const cloudConnectedView = document.getElementById("cloudConnectedView");
@@ -54,7 +61,12 @@ document.addEventListener("DOMContentLoaded", async () => {
   const btnSyncCloudLabel = document.getElementById("btnSyncCloudLabel");
   const cloudSyncStatus = document.getElementById("cloudSyncStatus");
 
+  const i18n = window.MapLeadI18n;
+  let currentLang = "en";
   let latestStore = {};
+  let cloudEntitlements = null;
+  let entitlementsError = "";
+  let isCheckingEntitlements = false;
   let isEnrichingWebsites = false;
   let isSyncingCloud = false;
   let isConnectingCloud = false;
@@ -63,27 +75,66 @@ document.addEventListener("DOMContentLoaded", async () => {
   let enrichmentProgressTimer;
   let enrichmentMessageTimer;
 
+  function t(key, vars) {
+    return i18n ? i18n.t(currentLang, key, vars) : key;
+  }
+
   function applyTheme(theme) {
     const resolved = theme === "dark" ? "dark" : "light";
     document.documentElement.dataset.theme = resolved;
     if (btnThemeToggle) {
       const isDark = resolved === "dark";
+      const label = isDark ? t("themeToLight") : t("themeToDark");
       btnThemeToggle.setAttribute("aria-pressed", String(isDark));
-      btnThemeToggle.title = isDark ? "Switch to light mode" : "Switch to dark mode";
-      btnThemeToggle.setAttribute("aria-label", isDark ? "Switch to light mode" : "Switch to dark mode");
+      btnThemeToggle.title = label;
+      btnThemeToggle.setAttribute("aria-label", label);
     }
   }
 
-  // Apply stored or system-preferred theme immediately
+  function applyLanguage(lang, { rerender = true } = {}) {
+    currentLang = lang === "fa" ? "fa" : "en";
+    if (i18n) {
+      i18n.applyStaticTranslations(currentLang);
+    }
+    if (btnLangToggle) {
+      btnLangToggle.textContent = currentLang === "fa" ? "EN" : "فا";
+      btnLangToggle.setAttribute("aria-label", t("langToggleTitle"));
+      btnLangToggle.title = t("langToggleTitle");
+    }
+    applyTheme(document.documentElement.dataset.theme || "light");
+    if (!clearConfirmArmed && btnClear) {
+      btnClear.textContent = t("clear");
+    } else if (clearConfirmArmed && btnClear) {
+      btnClear.textContent = t("clearConfirm");
+    }
+    if (rerender && latestStore) {
+      updateUI(latestStore);
+    }
+  }
+
+  // Apply stored or browser-preferred language & theme immediately
   const systemPrefersDark = window.matchMedia?.("(prefers-color-scheme: dark)")?.matches;
-  const { uiTheme: savedTheme } = await chrome.storage.local.get("uiTheme");
+  const browserPrefersFa = (navigator.language || "").toLowerCase().startsWith("fa");
+  const { uiTheme: savedTheme, uiLang: savedLang } = await chrome.storage.local.get([
+    "uiTheme",
+    "uiLang"
+  ]);
   applyTheme(savedTheme || (systemPrefersDark ? "dark" : "light"));
+  applyLanguage(savedLang || (browserPrefersFa ? "fa" : "en"), { rerender: false });
 
   if (btnThemeToggle) {
     btnThemeToggle.addEventListener("click", async () => {
       const nextTheme = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
       applyTheme(nextTheme);
       await chrome.storage.local.set({ uiTheme: nextTheme });
+    });
+  }
+
+  if (btnLangToggle) {
+    btnLangToggle.addEventListener("click", async () => {
+      const nextLang = currentLang === "fa" ? "en" : "fa";
+      applyLanguage(nextLang, { rerender: true });
+      await chrome.storage.local.set({ uiLang: nextLang });
     });
   }
 
@@ -114,6 +165,9 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   hydrateCloudConfigInputs(data.cloudConfig, data.defaultCloudApiUrl);
   updateUI(data);
+  if (data.cloudConfig?.apiBaseUrl && data.cloudConfig?.syncToken) {
+    void refreshCloudEntitlements({ interactive: false });
+  }
 
   chrome.storage.onChanged.addListener((_changes, areaName) => {
     if (areaName === "local") {
@@ -136,24 +190,56 @@ document.addEventListener("DOMContentLoaded", async () => {
             updatedData.cloudConfig?.apiBaseUrl && updatedData.cloudConfig?.syncToken
           );
           latestStore = updatedData;
+          if (!isNowConnected) {
+            cloudEntitlements = null;
+            entitlementsError = "";
+          }
           updateUI(updatedData);
           if (!wasConnected && isNowConnected) {
             setCloudConfigFeedback(
-              `Connected as ${updatedData.cloudConfig.userEmail || "your account"}.`
+              t("cloudConnectedAs", {
+                email: updatedData.cloudConfig.userEmail || t("cloudYourAccount")
+              })
             );
+            void refreshCloudEntitlements({ interactive: false });
           }
         }
       );
     }
   });
 
-  btnStart.addEventListener("click", () => {
+  btnStart.addEventListener("click", async () => {
     const rawText = keywordInput.value.trim();
     if (!rawText) {
-      setCloudSyncFeedback("Enter at least one search query above first.", true);
+      setCloudSyncFeedback(t("errEnterQuery"), true);
       keywordInput.focus();
       return;
     }
+
+    const hasCloud = Boolean(
+      latestStore.cloudConfig?.apiBaseUrl && latestStore.cloudConfig?.syncToken
+    );
+    if (!hasCloud) {
+      setCloudSyncFeedback(t("errSignInToStart"), true);
+      cloudSettingsPanel.hidden = false;
+      updateCloudPanelState(latestStore.cloudConfig, latestStore.defaultCloudApiUrl);
+      await handleCloudWebConnect();
+      return;
+    }
+
+    const check = await refreshCloudEntitlements({ interactive: true });
+    if (!check.ok) {
+      setCloudSyncFeedback(check.error || t("errVerifyAccount"), true);
+      return;
+    }
+    if (!check.entitlements?.can_collect) {
+      setCloudSyncFeedback(
+        check.entitlements?.message || t("errMonthlyLimit"),
+        true
+      );
+      return;
+    }
+
     cloudSyncStatus.hidden = true;
     const keywords = rawText.split("\n").map((k) => k.trim()).filter((k) => k.length > 0);
     chrome.runtime.sendMessage({ action: "START_EXTRACTION", keywords });
@@ -213,7 +299,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   function resetClearConfirm() {
     clearConfirmArmed = false;
     clearTimeout(clearConfirmTimer);
-    btnClear.textContent = "Clear";
+    btnClear.textContent = t("clear");
   }
 
   btnClear.addEventListener("click", async () => {
@@ -222,8 +308,8 @@ document.addEventListener("DOMContentLoaded", async () => {
 
     if (!clearConfirmArmed) {
       clearConfirmArmed = true;
-      btnClear.textContent = "Confirm?";
-      setCloudSyncFeedback("Click Confirm? again within 4 seconds to clear all saved listings.");
+      btnClear.textContent = t("clearConfirm");
+      setCloudSyncFeedback(t("clearConfirmHint"));
       clearTimeout(clearConfirmTimer);
       clearConfirmTimer = setTimeout(resetClearConfirm, 4000);
       return;
@@ -238,7 +324,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     };
     await chrome.storage.local.set(resetData);
     latestStore = { ...latestStore, ...resetData };
-    setCloudSyncFeedback("All saved listings cleared.");
+    setCloudSyncFeedback(t("clearDone"));
     updateUI(latestStore);
   });
 
@@ -246,7 +332,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   btnDeduplicate.addEventListener("click", async () => {
     const { leads = [] } = await chrome.storage.local.get("leads");
     if (leads.length === 0) {
-      setCloudSyncFeedback("No listings available to deduplicate.", true);
+      setCloudSyncFeedback(t("dedupeEmpty"), true);
       return;
     }
 
@@ -284,34 +370,41 @@ document.addEventListener("DOMContentLoaded", async () => {
 
     setCloudSyncFeedback(
       removedCount > 0
-        ? `Removed ${removedCount} duplicate${removedCount === 1 ? "" : "s"} · ${uniqueLeads.length} unique listings kept.`
-        : `All ${uniqueLeads.length} listings are already unique.`
+        ? removedCount === 1
+          ? t("dedupeRemovedSingle", { kept: uniqueLeads.length })
+          : t("dedupeRemovedPlural", { removed: removedCount, kept: uniqueLeads.length })
+        : t("dedupeAlreadyUnique", { count: uniqueLeads.length })
     );
   });
 
-  btnExportCsv.addEventListener("click", async () => {
-    const { leads = [], websiteEnrichment = {} } = await chrome.storage.local.get([
-      "leads",
-      "websiteEnrichment"
-    ]);
-    if (leads.length === 0) {
-      setCloudSyncFeedback("No saved listings available to export.", true);
+  btnOpenCloud.addEventListener("click", openCloudWorkspace);
+  btnQuotaAction.addEventListener("click", () => {
+    const hasCloud = Boolean(
+      latestStore.cloudConfig?.apiBaseUrl && latestStore.cloudConfig?.syncToken
+    );
+    if (!hasCloud || entitlementsError) {
+      cloudSettingsPanel.hidden = false;
+      updateCloudPanelState(latestStore.cloudConfig, latestStore.defaultCloudApiUrl);
+      void handleCloudWebConnect();
       return;
     }
-    exportToCsv(prepareExportData(leads, websiteEnrichment));
+    openCloudWorkspace();
   });
 
-  btnExportXlsx.addEventListener("click", async () => {
-    const { leads = [], websiteEnrichment = {} } = await chrome.storage.local.get([
-      "leads",
-      "websiteEnrichment"
-    ]);
-    if (leads.length === 0) {
-      setCloudSyncFeedback("No saved listings available to export.", true);
+  function openCloudWorkspace() {
+    const rawUrl =
+      latestStore.cloudConfig?.apiBaseUrl ||
+      latestStore.defaultCloudApiUrl ||
+      cloudApiUrlInput.value.trim();
+    const parsed = normalizeCloudUrl(rawUrl);
+    if (!parsed) {
+      cloudSettingsPanel.hidden = false;
+      cloudAdvancedDetails.open = true;
+      setCloudConfigFeedback(t("cloudEnterUrlFirst"), true);
       return;
     }
-    exportToExcel(prepareExportData(leads, websiteEnrichment));
-  });
+    chrome.runtime.sendMessage({ action: "OPEN_CLOUD_DASHBOARD", apiBaseUrl: parsed.baseUrl });
+  }
 
   /* ==========================================================================
      Official Business Website Enrichment (Homepage + Same-Origin Contact/About)
@@ -319,6 +412,23 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   async function enrichWebsites() {
     if (isEnrichingWebsites) return;
+
+    const hasCloud = Boolean(
+      latestStore.cloudConfig?.apiBaseUrl && latestStore.cloudConfig?.syncToken
+    );
+    if (!hasCloud) {
+      setCloudSyncFeedback(t("enrichConnectRequired"), true);
+      cloudSettingsPanel.hidden = false;
+      updateCloudPanelState(latestStore.cloudConfig, latestStore.defaultCloudApiUrl);
+      await handleCloudWebConnect();
+      return;
+    }
+
+    const check = await refreshCloudEntitlements({ interactive: true });
+    if (!check.ok) {
+      setCloudSyncFeedback(check.error || t("errVerifyAccount"), true);
+      return;
+    }
 
     const leads = latestStore.leads || [];
     const enrichmentCache = latestStore.websiteEnrichment || {};
@@ -333,17 +443,20 @@ document.addEventListener("DOMContentLoaded", async () => {
 
     const websites = [...websitesByHost.entries()];
     if (websites.length === 0) {
-      showEnrichmentMessage("All enriched");
+      showEnrichmentMessage(t("enrichAllDone"));
       return;
     }
 
     isEnrichingWebsites = true;
     btnEnrichWebsites.disabled = true;
-    setEnrichButtonText("Working…");
+    setEnrichButtonText(t("enrichWorking"));
     updateEnrichmentProgress({
-      stage: "Waiting for permission",
-      current: `${websites.length} business domain${websites.length === 1 ? "" : "s"}`,
-      details: "Chrome will request access to these listed domains only.",
+      stage: t("enrichWaitingPerm"),
+      current:
+        websites.length === 1
+          ? t("enrichDomainCountSingle")
+          : t("enrichDomainCountPlural", { count: websites.length }),
+      details: t("enrichPermNote"),
       completed: 0,
       total: websites.length
     });
@@ -360,11 +473,11 @@ document.addEventListener("DOMContentLoaded", async () => {
     if (!granted) {
       isEnrichingWebsites = false;
       updateUI(latestStore);
-      showEnrichmentMessage("Not granted");
+      showEnrichmentMessage(t("enrichNotGrantedShort"));
       updateEnrichmentProgress({
-        stage: "Permission not granted",
-        current: "No websites were checked",
-        details: "Allow access to the listed business domains to enrich.",
+        stage: t("enrichPermNotGranted"),
+        current: t("enrichNoSitesChecked"),
+        details: t("enrichPermAllowHint"),
         completed: 0,
         total: websites.length
       });
@@ -375,11 +488,11 @@ document.addEventListener("DOMContentLoaded", async () => {
     let completed = 0;
     let failed = 0;
     for (const [host, url] of websites) {
-      setEnrichButtonText("Working…");
+      setEnrichButtonText(t("enrichWorking"));
       updateEnrichmentProgress({
-        stage: "Checking business website",
+        stage: t("enrichCheckingSite"),
         current: host,
-        details: "Scanning homepage & Contact/About pages…",
+        details: t("enrichScanningPages"),
         completed,
         total: websites.length,
         failed,
@@ -417,13 +530,13 @@ document.addEventListener("DOMContentLoaded", async () => {
       const emailsFound = enrichment.emails?.length || 0;
       const socialLinksFound = enrichment.socialLinks?.length || 0;
       updateEnrichmentProgress({
-        stage: fetchedSuccessfully ? "Website enriched" : "Website unavailable",
+        stage: fetchedSuccessfully ? t("enrichSiteDone") : t("enrichSiteUnavailable"),
         current: host,
         details: fetchedSuccessfully
           ? emailsFound || socialLinksFound
-            ? `${emailsFound} email${emailsFound === 1 ? "" : "s"} · ${socialLinksFound} social${socialLinksFound === 1 ? "" : "s"}`
-            : "No public contact details found"
-          : "Could not read this website. Try again later.",
+            ? t("enrichFoundSummary", { emails: emailsFound, socials: socialLinksFound })
+            : t("enrichNoPublicContacts")
+          : t("enrichCouldNotRead"),
         completed,
         total: websites.length,
         failed
@@ -441,17 +554,21 @@ document.addEventListener("DOMContentLoaded", async () => {
     } catch (error) {
       console.error("[MapLead] Could not reload enrichment data:", error);
       updateUI(latestStore);
-      showEnrichmentMessage("Load failed");
+      showEnrichmentMessage(t("enrichLoadFailed"));
       hideEnrichmentProgressAfterDelay();
       return;
     }
 
     updateUI(latestStore);
-    showEnrichmentMessage(failed ? `${completed - failed} done · ${failed} failed` : `${completed} enriched`);
+    showEnrichmentMessage(
+      failed
+        ? t("enrichSummaryMixed", { ok: completed - failed, failed })
+        : t("enrichSummaryDone", { count: completed })
+    );
     updateEnrichmentProgress({
-      stage: failed ? "Enrichment finished with errors" : "Enrichment complete",
-      current: "All listed business websites checked",
-      details: `${completed - failed} succeeded · ${failed} failed`,
+      stage: failed ? t("enrichFinishedErrors") : t("enrichComplete"),
+      current: t("enrichAllChecked"),
+      details: t("enrichResultTotals", { ok: completed - failed, failed }),
       completed,
       total: websites.length,
       failed
@@ -746,18 +863,118 @@ document.addEventListener("DOMContentLoaded", async () => {
     return website ? enrichmentCache[website.host] || {} : {};
   }
 
-  function prepareExportData(leads, enrichmentCache) {
-    return leads.map((lead) => {
-      const enrichment = getEnrichmentForLead(lead, enrichmentCache);
-      return {
-        ...lead,
-        websitePageTitle: enrichment.pageTitle || "",
-        websiteDescription: enrichment.metaDescription || "",
-        publicEmails: (enrichment.emails || []).join("; "),
-        socialProfiles: (enrichment.socialLinks || []).join("; "),
-        websiteCheckedAt: enrichment.fetchedAt || ""
-      };
+  function renderQuotaStrip(hasCloudConfig) {
+    if (!cloudQuotaStrip) return;
+    if (!hasCloudConfig) {
+      cloudQuotaStrip.dataset.state = "disconnected";
+      quotaPlanLabel.textContent = t("quotaRequired");
+      quotaCountLabel.textContent = t("quotaSignInToCollect");
+      btnQuotaAction.textContent = t("quotaSignIn");
+      btnQuotaAction.hidden = false;
+      quotaTrack.hidden = true;
+      return;
+    }
+
+    if (entitlementsError) {
+      cloudQuotaStrip.dataset.state = "limit";
+      quotaPlanLabel.textContent = t("quotaVerificationNeeded");
+      quotaCountLabel.textContent = entitlementsError;
+      btnQuotaAction.textContent = t("quotaReconnect");
+      btnQuotaAction.hidden = false;
+      quotaTrack.hidden = true;
+      return;
+    }
+
+    if (!cloudEntitlements) {
+      cloudQuotaStrip.dataset.state = "loading";
+      quotaPlanLabel.textContent = "MapLead Cloud";
+      quotaCountLabel.textContent = isCheckingEntitlements
+        ? t("quotaCheckingPlan")
+        : t("quotaConnected");
+      btnQuotaAction.textContent = t("quotaOpen");
+      btnQuotaAction.hidden = false;
+      quotaTrack.hidden = true;
+      return;
+    }
+
+    const used = Number(cloudEntitlements.leads_this_month || 0);
+    const limit = Math.max(1, Number(cloudEntitlements.limits?.monthlyLeads || 100));
+    const pct = Math.min(100, Math.round((used / limit) * 100));
+    const exhausted = !cloudEntitlements.can_collect;
+    const planLabel = i18n
+      ? i18n.getPlanLabel(currentLang, cloudEntitlements.plan_label || cloudEntitlements.plan || "free")
+      : cloudEntitlements.plan_label || "Free";
+
+    cloudQuotaStrip.dataset.state = exhausted ? "limit" : "active";
+    quotaPlanLabel.textContent = t("quotaPlanLabel", { plan: planLabel });
+    quotaCountLabel.textContent = t("quotaUsage", {
+      used: used.toLocaleString("en-US"),
+      limit: limit.toLocaleString("en-US")
     });
+    btnQuotaAction.textContent = exhausted ? t("quotaUpgrade") : t("quotaWorkspace");
+    btnQuotaAction.hidden = false;
+    quotaTrack.hidden = false;
+    quotaBarFill.style.width = `${pct}%`;
+    quotaBarFill.dataset.level = pct >= 100 ? "limit" : pct >= 80 ? "warn" : "ok";
+  }
+
+  async function refreshCloudEntitlements({ interactive = false } = {}) {
+    const config = latestStore.cloudConfig || {};
+    const parsed = normalizeCloudUrl(config.apiBaseUrl);
+    if (!parsed || !config.syncToken) {
+      cloudEntitlements = null;
+      entitlementsError = "";
+      renderQuotaStrip(false);
+      return { ok: false, error: t("errNotConnected") };
+    }
+
+    if (interactive) {
+      const granted = await ensureCloudPermission(parsed.originPattern);
+      if (!granted) {
+        entitlementsError = t("errPermRequiredShort");
+        renderQuotaStrip(true);
+        return { ok: false, error: t("errPermRequiredCloud") };
+      }
+    }
+
+    isCheckingEntitlements = true;
+    renderQuotaStrip(true);
+    try {
+      const response = await fetch(`${parsed.baseUrl}/api/extension/entitlements`, {
+        method: "GET",
+        headers: {
+          Authorization: `Bearer ${config.syncToken}`
+        }
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        cloudEntitlements = null;
+        entitlementsError =
+          response.status === 401
+            ? t("errTokenExpired")
+            : response.status === 403
+              ? t("errOfficialBuild")
+              : payload.error || `HTTP ${response.status}`;
+        renderQuotaStrip(true);
+        return { ok: false, error: payload.error || entitlementsError };
+      }
+
+      cloudEntitlements = payload;
+      entitlementsError = "";
+      renderQuotaStrip(true);
+      return { ok: true, entitlements: payload };
+    } catch {
+      if (interactive) {
+        entitlementsError = t("errCloudUnreachable");
+        renderQuotaStrip(true);
+        return { ok: false, error: t("errCouldNotReachCloud") };
+      }
+      renderQuotaStrip(true);
+      return { ok: false, error: t("errCouldNotReachCloud") };
+    } finally {
+      isCheckingEntitlements = false;
+      renderQuotaStrip(Boolean(latestStore.cloudConfig?.apiBaseUrl && latestStore.cloudConfig?.syncToken));
+    }
   }
 
   function updateUI(store) {
@@ -769,7 +986,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     const keywords = store.keywords || [];
     const idx = store.currentKeywordIndex || 0;
 
-    statusBadge.textContent = state;
+    statusBadge.textContent = i18n ? i18n.getStateLabel(currentLang, state) : state;
     statusBadge.className = `badge badge-${state.toLowerCase()}`;
 
     if (state === "RUNNING") {
@@ -802,10 +1019,11 @@ document.addEventListener("DOMContentLoaded", async () => {
     metricDiscovered.textContent = stats.totalFound || 0;
     metricProcessed.textContent = stats.totalProcessed || 0;
     metricSaved.textContent = leads.length;
-    liveCounter.textContent = `${leads.length} lead${leads.length === 1 ? "" : "s"}`;
+    liveCounter.textContent =
+      leads.length === 1
+        ? t("leadCountSingle")
+        : t("leadCountPlural", { count: leads.length });
 
-    btnExportCsv.disabled = leads.length === 0;
-    btnExportXlsx.disabled = leads.length === 0;
     btnDeduplicate.disabled = leads.length === 0;
     btnClear.disabled = leads.length === 0;
     if (leads.length === 0) resetClearConfirm();
@@ -813,13 +1031,16 @@ document.addEventListener("DOMContentLoaded", async () => {
 
     const hasCloudConfig = Boolean(store.cloudConfig?.apiBaseUrl && store.cloudConfig?.syncToken);
     btnCloudSettings.dataset.connected = String(hasCloudConfig);
-    cloudToggleLabel.textContent = hasCloudConfig ? "Cloud On" : "Cloud";
+    cloudToggleLabel.textContent = hasCloudConfig ? t("cloudOn") : t("cloudShort");
     if (!isSyncingCloud) {
       btnSyncCloudLabel.textContent = hasCloudConfig
-        ? `Sync ${leads.length || ""} to Cloud`.replace(/\s+/g, " ").trim()
-        : "Connect & Sync to Cloud";
+        ? leads.length
+          ? t("syncCountToCloud", { count: leads.length })
+          : t("syncToCloud")
+        : t("connectAndSync");
     }
     updateCloudPanelState(store.cloudConfig, store.defaultCloudApiUrl);
+    renderQuotaStrip(hasCloudConfig);
 
     const pendingWebsiteCount = new Set(
       leads
@@ -829,7 +1050,9 @@ document.addEventListener("DOMContentLoaded", async () => {
     ).size;
     btnEnrichWebsites.disabled = isEnrichingWebsites || pendingWebsiteCount === 0;
     if (!isEnrichingWebsites) {
-      setEnrichButtonText(pendingWebsiteCount === 0 && leads.length ? "Enriched" : "Enrich Sites");
+      setEnrichButtonText(
+        pendingWebsiteCount === 0 && leads.length ? t("enriched") : t("enrichSites")
+      );
     }
 
     renderTable(leads, websiteEnrichment);
@@ -853,7 +1076,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     cloudSignInView.hidden = isConnected;
 
     if (isConnected) {
-      cloudConnectedEmail.textContent = config.userEmail || config.userName || "Connected to Cloud";
+      cloudConnectedEmail.textContent = config.userEmail || config.userName || t("cloudConnectedFallback");
       try {
         cloudConnectedHost.textContent = new URL(config.apiBaseUrl).host;
       } catch {
@@ -919,40 +1142,40 @@ document.addEventListener("DOMContentLoaded", async () => {
     if (!parsed) {
       cloudSettingsPanel.hidden = false;
       cloudAdvancedDetails.open = true;
-      setCloudConfigFeedback("Enter your Cloud Website URL below, then click Sign In on Website.", true);
+      setCloudConfigFeedback(t("cloudEnterUrlBelow"), true);
       return;
     }
 
     const granted = await ensureCloudPermission(parsed.originPattern);
     if (!granted) {
-      setCloudConfigFeedback("Permission was not granted for your Cloud Website domain.", true);
+      setCloudConfigFeedback(t("cloudDomainPermDenied"), true);
       return;
     }
 
     isConnectingCloud = true;
     btnCloudWebConnect.disabled = true;
-    btnCloudWebConnect.textContent = "Opening website…";
-    setCloudConfigFeedback("Finish signing in on the website tab to connect automatically.");
+    btnCloudWebConnect.textContent = t("cloudOpeningWebsite");
+    setCloudConfigFeedback(t("cloudFinishSignIn"));
 
     try {
       const response = await new Promise((resolve) => {
         chrome.runtime.sendMessage(
           { action: "START_CLOUD_CONNECT", apiBaseUrl: parsed.baseUrl },
-          (res) => resolve(res || { ok: false, error: "Could not reach extension background." })
+          (res) => resolve(res || { ok: false, error: t("cloudBgUnreachable") })
         );
       });
 
       if (!response.ok) {
-        setCloudConfigFeedback(response.error || "Could not open website for sign-in.", true);
+        setCloudConfigFeedback(response.error || t("cloudOpenFailed"), true);
       } else if (response.reusedTab) {
-        setCloudConfigFeedback("Switched to your MapLead Cloud tab — connecting automatically…");
+        setCloudConfigFeedback(t("cloudSwitchedTab"));
       } else {
-        setCloudConfigFeedback("Website opened. Sign in there to connect automatically.");
+        setCloudConfigFeedback(t("cloudWebsiteOpened"));
       }
     } finally {
       isConnectingCloud = false;
       btnCloudWebConnect.disabled = false;
-      btnCloudWebConnect.textContent = "Sign In on Website";
+      btnCloudWebConnect.textContent = t("cloudSignInWebsite");
     }
   }
 
@@ -972,7 +1195,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     latestStore.cloudConfig = cleared;
     cloudSyncTokenInput.value = "";
     updateUI(latestStore);
-    setCloudConfigFeedback("Disconnected. Click Sign In on Website to connect another account.");
+    setCloudConfigFeedback(t("cloudDisconnected"));
   }
 
   async function handleCampaignNameChange() {
@@ -991,17 +1214,17 @@ document.addEventListener("DOMContentLoaded", async () => {
     const campaignName = cloudCampaignNameInput.value.trim();
 
     if (!parsed) {
-      setCloudConfigFeedback("Enter a valid HTTPS Cloud Website URL (or http://localhost for local dev).", true);
+      setCloudConfigFeedback(t("cloudInvalidUrl"), true);
       return;
     }
     if (!token.startsWith("mlk_")) {
-      setCloudConfigFeedback("Sync Token must start with mlk_.", true);
+      setCloudConfigFeedback(t("cloudInvalidToken"), true);
       return;
     }
 
     const granted = await ensureCloudPermission(parsed.originPattern);
     if (!granted) {
-      setCloudConfigFeedback("Host permission was not granted for your Cloud Website URL.", true);
+      setCloudConfigFeedback(t("cloudHostPermDenied"), true);
       return;
     }
 
@@ -1019,7 +1242,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     latestStore.cloudConfig = cloudConfig;
     latestStore.defaultCloudApiUrl = parsed.baseUrl;
     updateUI(latestStore);
-    setCloudConfigFeedback("Connected! You can now sync saved listings to your cloud workspace.");
+    setCloudConfigFeedback(t("cloudConnectedReady"));
   }
 
   async function syncLeadsToCloud() {
@@ -1029,7 +1252,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       await chrome.storage.local.get(["leads", "keywords", "websiteEnrichment", "cloudConfig"]);
 
     if (leads.length === 0) {
-      setCloudSyncFeedback("No saved listings yet to sync.", true);
+      setCloudSyncFeedback(t("syncNoListings"), true);
       return;
     }
 
@@ -1043,17 +1266,21 @@ document.addEventListener("DOMContentLoaded", async () => {
 
     const granted = await ensureCloudPermission(parsed.originPattern);
     if (!granted) {
-      setCloudSyncFeedback("Permission required to send listings to your Cloud workspace.", true);
+      setCloudSyncFeedback(t("syncPermRequired"), true);
       return;
     }
 
     isSyncingCloud = true;
     btnSyncCloud.disabled = true;
-    btnSyncCloudLabel.textContent = "Syncing…";
-    setCloudSyncFeedback(`Uploading ${leads.length} listing${leads.length === 1 ? "" : "s"} to MapLead Cloud…`);
+    btnSyncCloudLabel.textContent = t("syncing");
+    setCloudSyncFeedback(
+      leads.length === 1
+        ? t("syncUploadingSingle")
+        : t("syncUploadingPlural", { count: leads.length })
+    );
 
     const endpoint = `${parsed.baseUrl}/api/extension/sync`;
-    const manifestVersion = chrome.runtime?.getManifest?.()?.version || "1.3.0";
+    const manifestVersion = chrome.runtime?.getManifest?.()?.version || "1.4.1";
     const campaignName =
       (cloudConfig.campaignName || "").trim() ||
       (keywords[0] || "").trim() ||
@@ -1063,6 +1290,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     let totalInserted = 0;
     let totalUpdated = 0;
     let totalReceived = 0;
+    let totalQuotaSkipped = 0;
 
     try {
       for (let i = 0; i < leads.length; i += BATCH_SIZE) {
@@ -1070,7 +1298,10 @@ document.addEventListener("DOMContentLoaded", async () => {
         const batchNum = Math.floor(i / BATCH_SIZE) + 1;
         const totalBatches = Math.ceil(leads.length / BATCH_SIZE);
         if (totalBatches > 1) {
-          btnSyncCloudLabel.textContent = `Syncing ${batchNum}/${totalBatches}…`;
+          btnSyncCloudLabel.textContent = t("syncingBatch", {
+            batch: batchNum,
+            total: totalBatches
+          });
         }
 
         const response = await fetch(endpoint, {
@@ -1090,20 +1321,40 @@ document.addEventListener("DOMContentLoaded", async () => {
 
         const payload = await response.json().catch(() => ({}));
         if (!response.ok) {
-          throw new Error(payload.error || `Cloud sync failed (HTTP ${response.status})`);
+          throw new Error(
+            payload.error || t("syncFailedHttp", { status: response.status })
+          );
         }
 
         totalReceived += payload.receivedCount || chunk.length;
         totalInserted += payload.insertedCount || 0;
         totalUpdated += payload.updatedCount || 0;
+        totalQuotaSkipped += payload.quotaSkippedCount || 0;
       }
 
-      setCloudSyncFeedback(
-        `Synced ${totalReceived} listings · ${totalInserted} new · ${totalUpdated} updated`
-      );
+      if (totalQuotaSkipped > 0) {
+        setCloudSyncFeedback(
+          t("syncResultQuota", {
+            inserted: totalInserted,
+            updated: totalUpdated,
+            skipped: totalQuotaSkipped
+          }),
+          true
+        );
+      } else {
+        setCloudSyncFeedback(
+          t("syncResultSuccess", {
+            received: totalReceived,
+            inserted: totalInserted,
+            updated: totalUpdated
+          })
+        );
+      }
+      await refreshCloudEntitlements({ interactive: false });
     } catch (error) {
       console.error("[MapLead] Cloud sync failed:", error);
-      setCloudSyncFeedback(error.message || "Could not reach MapLead Cloud.", true);
+      setCloudSyncFeedback(error.message || t("syncCouldNotReach"), true);
+      void refreshCloudEntitlements({ interactive: false });
     } finally {
       isSyncingCloud = false;
       updateUI(latestStore);
@@ -1141,9 +1392,9 @@ document.addEventListener("DOMContentLoaded", async () => {
     svg.appendChild(circle);
 
     const strong = document.createElement("strong");
-    strong.textContent = "No business listings yet";
+    strong.textContent = t("emptyTitle");
     const span = document.createElement("span");
-    span.textContent = "Enter one or more search queries above and click Start Collection.";
+    span.textContent = t("emptyDesc");
 
     wrap.appendChild(svg);
     wrap.appendChild(strong);
@@ -1180,6 +1431,7 @@ document.addEventListener("DOMContentLoaded", async () => {
         if (emails.length > 0) {
           const emailLabel = document.createElement("span");
           emailLabel.className = "lead-email";
+          emailLabel.dir = "ltr";
           emailLabel.textContent = emails[0];
           emailLabel.title = emails.join("; ");
           metaRow.appendChild(emailLabel);
@@ -1193,7 +1445,10 @@ document.addEventListener("DOMContentLoaded", async () => {
           }
           const socialLabel = document.createElement("span");
           socialLabel.className = "lead-socials-count";
-          socialLabel.textContent = `${socials.length} social${socials.length === 1 ? "" : "s"}`;
+          socialLabel.textContent =
+            socials.length === 1
+              ? t("socialCountSingle")
+              : t("socialCountPlural", { count: socials.length });
           socialLabel.title = socials.join("\n");
           metaRow.appendChild(socialLabel);
         }
@@ -1227,91 +1482,5 @@ document.addEventListener("DOMContentLoaded", async () => {
 
       leadsTableBody.appendChild(row);
     });
-  }
-
-  function exportToCsv(data) {
-    const headers = [
-      "Business Name", "Category", "Phone Number", "Website", "Address",
-      "City", "Country", "Rating", "Reviews Count", "Opening Hours",
-      "Description", "Website Page Title", "Website Description", "Public Emails",
-      "Social Profiles", "Website Checked At", "Maps Listing URL", "Search Query", "Collected At"
-    ];
-
-    const rows = data.map((d) => [
-      escapeCsvField(d.name),
-      escapeCsvField(d.category),
-      escapeCsvField(d.phone),
-      escapeCsvField(d.website),
-      escapeCsvField(d.address),
-      escapeCsvField(d.city),
-      escapeCsvField(d.country),
-      escapeCsvField(d.rating),
-      escapeCsvField(d.reviewsCount),
-      escapeCsvField(d.openingHours),
-      escapeCsvField(d.description),
-      escapeCsvField(d.websitePageTitle),
-      escapeCsvField(d.websiteDescription),
-      escapeCsvField(d.publicEmails),
-      escapeCsvField(d.socialProfiles),
-      escapeCsvField(d.websiteCheckedAt),
-      escapeCsvField(d.mapsUrl),
-      escapeCsvField(d.keyword),
-      escapeCsvField(d.scrapedAt)
-    ]);
-
-    const csvContent = "\uFEFF" + [headers.join(","), ...rows.map((r) => r.join(","))].join("\r\n");
-    downloadBlob(csvContent, "maplead_business_listings.csv", "text/csv;charset=utf-8;");
-  }
-
-  function escapeCsvField(val) {
-    if (val === null || val === undefined) return '""';
-    const str = String(val).replace(/"/g, '""');
-    return `"${str}"`;
-  }
-
-  function exportToExcel(data) {
-    if (typeof XLSX === "undefined") {
-      setCloudSyncFeedback("Excel export library could not be loaded.", true);
-      return;
-    }
-
-    const formattedData = data.map((d) => ({
-      "Business Name": d.name,
-      "Category": d.category,
-      "Phone Number": d.phone,
-      "Website": d.website,
-      "Address": d.address,
-      "City": d.city,
-      "Country": d.country,
-      "Rating": d.rating,
-      "Reviews Count": d.reviewsCount,
-      "Opening Hours": d.openingHours,
-      "Description": d.description,
-      "Website Page Title": d.websitePageTitle,
-      "Website Description": d.websiteDescription,
-      "Public Emails": d.publicEmails,
-      "Social Profiles": d.socialProfiles,
-      "Website Checked At": d.websiteCheckedAt,
-      "Maps Listing URL": d.mapsUrl,
-      "Search Query": d.keyword,
-      "Collected At": d.scrapedAt
-    }));
-
-    const worksheet = XLSX.utils.json_to_sheet(formattedData);
-    const workbook = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(workbook, worksheet, "Listings");
-    XLSX.writeFile(workbook, "maplead_business_listings.xlsx");
-  }
-
-  function downloadBlob(content, filename, mimeType) {
-    const blob = new Blob([content], { type: mimeType });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
   }
 });

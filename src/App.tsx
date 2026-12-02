@@ -1,25 +1,36 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Menu, RefreshCw } from 'lucide-react';
 import type {
+  AccountUsageSummary,
   CloudUser,
   ExtensionSyncLeadInput,
   ExtensionTokenRecord,
   LeadRecord,
   LeadStatus,
+  SavedSegmentFilters,
+  SavedSegmentRecord,
   ScrapeCampaign,
   SyncLogRecord,
 } from './types';
 import {
+  bulkDeleteLeads,
+  bulkUpdateLeads,
   createCampaign,
   createExtensionToken,
   createLead,
+  createSavedSegment,
+  deduplicateLeads,
   deleteCampaign,
   deleteLead,
+  deleteSavedSegment,
   downloadChromeExtension,
+  downloadServerLeadsCsv,
+  fetchAccountUsage,
   fetchCampaigns,
   fetchCurrentSession,
   fetchExtensionTokens,
   fetchLeads,
+  fetchSavedSegments,
   fetchSyncLogs,
   logoutAccount,
   revokeExtensionToken,
@@ -33,14 +44,10 @@ import { LeadDrawer } from './components/LeadDrawer';
 import { CampaignsView } from './components/CampaignsView';
 import { ExtensionSyncView } from './components/ExtensionSyncView';
 import { ErrorBoundary } from './components/ErrorBoundary';
-
-const SECTION_TITLES: Record<NavSection, string> = {
-  leads: 'Extracted Leads',
-  campaigns: 'Scrape Campaigns',
-  extension: 'Chrome Extension Sync',
-};
+import { LanguageToggle, useI18n } from './lib/i18n';
 
 export default function App() {
+  const { t, getPlanLabel } = useI18n();
   const [user, setUser] = useState<CloudUser | null>(null);
   const [checkingSession, setCheckingSession] = useState(true);
   const [activeSection, setActiveSection] = useState<NavSection>('leads');
@@ -50,6 +57,9 @@ export default function App() {
   const [leads, setLeads] = useState<LeadRecord[]>([]);
   const [tokens, setTokens] = useState<ExtensionTokenRecord[]>([]);
   const [syncLogs, setSyncLogs] = useState<SyncLogRecord[]>([]);
+  const [segments, setSegments] = useState<SavedSegmentRecord[]>([]);
+  const [segmentsCloudBacked, setSegmentsCloudBacked] = useState(true);
+  const [accountUsage, setAccountUsage] = useState<AccountUsageSummary | null>(null);
 
   const [selectedCampaignId, setSelectedCampaignId] = useState<string>('all');
   const [selectedLead, setSelectedLead] = useState<LeadRecord | null>(null);
@@ -124,7 +134,7 @@ export default function App() {
             window.removeEventListener('message', onMessage);
             resolve({
               ok: false,
-              error: 'Extension did not respond. Make sure it is enabled in Chrome.',
+              error: t('toast.extNoResponse'),
             });
           }, 4500);
 
@@ -147,17 +157,17 @@ export default function App() {
 
         if (pairResult.ok) {
           setActiveSection('extension');
-          notify(`Chrome extension connected to ${targetUser.email}!`);
+          notify(t('toast.extConnected', { email: targetUser.email }));
         } else {
-          notify(pairResult.error || 'Could not auto-connect Chrome extension.');
+          notify(pairResult.error || t('toast.extAutoConnectFail'));
         }
       } catch (err) {
         setPendingExtState(null);
         clearConnectQueryParams();
-        notify(err instanceof Error ? err.message : 'Failed to connect Chrome extension.');
+        notify(err instanceof Error ? err.message : t('toast.extConnectFail'));
       }
     },
-    [clearConnectQueryParams, notify]
+    [clearConnectQueryParams, notify, t]
   );
 
   // Listen for live connect requests from the Chrome extension when this tab is already open
@@ -183,15 +193,45 @@ export default function App() {
     return () => window.removeEventListener('message', handleExtensionConnectRequest);
   }, [pairExtensionWithState]);
 
+  const readLocalSegments = useCallback((ownerId: string): SavedSegmentRecord[] => {
+    try {
+      const raw = window.localStorage.getItem(`maplead_saved_views_${ownerId}`);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }, []);
+
+  const writeLocalSegments = useCallback((ownerId: string, rows: SavedSegmentRecord[]) => {
+    try {
+      window.localStorage.setItem(`maplead_saved_views_${ownerId}`, JSON.stringify(rows));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, []);
+
+  const refreshAccountUsage = useCallback(async () => {
+    try {
+      const res = await fetchAccountUsage();
+      if (res?.data) setAccountUsage(res.data);
+    } catch {
+      // non-fatal
+    }
+  }, []);
+
   const loadWorkspaceData = useCallback(
     async (campaignFilter = selectedCampaignId) => {
       setLoadingData(true);
       try {
-        const [campRes, leadRes, tokenRes, logRes] = await Promise.allSettled([
+        const [campRes, leadRes, tokenRes, logRes, segRes, usageRes] = await Promise.allSettled([
           fetchCampaigns(),
           fetchLeads(campaignFilter),
           fetchExtensionTokens(),
           fetchSyncLogs(),
+          fetchSavedSegments(),
+          fetchAccountUsage(),
         ]);
 
         const errors: string[] = [];
@@ -205,7 +245,7 @@ export default function App() {
           setCampaigns(rows);
         } else {
           errors.push(
-            campRes.reason instanceof Error ? campRes.reason.message : 'Failed to load campaigns.'
+            campRes.reason instanceof Error ? campRes.reason.message : t('toast.loadCampaignsFail')
           );
         }
 
@@ -218,7 +258,7 @@ export default function App() {
           setLeads(rows);
         } else {
           errors.push(
-            leadRes.reason instanceof Error ? leadRes.reason.message : 'Failed to load leads.'
+            leadRes.reason instanceof Error ? leadRes.reason.message : t('toast.loadLeadsFail')
           );
         }
 
@@ -240,6 +280,22 @@ export default function App() {
           setSyncLogs(rows);
         }
 
+        if (segRes.status === 'fulfilled') {
+          if (segRes.value.cloudBacked) {
+            setSegmentsCloudBacked(true);
+            const rows = Array.isArray(segRes.value.data) ? segRes.value.data : [];
+            setSegments(rows);
+          } else {
+            setSegmentsCloudBacked(false);
+            const uid = userRef.current?.id;
+            setSegments(uid ? readLocalSegments(uid) : []);
+          }
+        }
+
+        if (usageRes.status === 'fulfilled' && usageRes.value?.data) {
+          setAccountUsage(usageRes.value.data);
+        }
+
         if (errors.length > 0) {
           notify(errors[0]);
         }
@@ -247,7 +303,7 @@ export default function App() {
         setLoadingData(false);
       }
     },
-    [selectedCampaignId, notify]
+    [selectedCampaignId, notify, readLocalSegments, t]
   );
 
   // Restore existing HttpOnly cookie session on initial load / refresh
@@ -296,6 +352,8 @@ export default function App() {
     setCampaigns([]);
     setTokens([]);
     setSyncLogs([]);
+    setSegments([]);
+    setAccountUsage(null);
     setSelectedLead(null);
   }
 
@@ -303,11 +361,9 @@ export default function App() {
     setDownloadingExtension(true);
     try {
       await downloadChromeExtension();
-      notify('Chrome extension ZIP downloaded.');
+      notify(t('toast.zipDownloaded'));
     } catch (err) {
-      notify(
-        err instanceof Error ? err.message : 'Failed to download Chrome extension.'
-      );
+      notify(err instanceof Error ? err.message : t('toast.zipFail'));
     } finally {
       setDownloadingExtension(false);
     }
@@ -319,7 +375,7 @@ export default function App() {
       const leadRes = await fetchLeads(campaignId);
       setLeads(leadRes.data);
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Failed to filter campaign.');
+      notify(err instanceof Error ? err.message : t('toast.filterCampaignFail'));
     }
   }
 
@@ -328,23 +384,23 @@ export default function App() {
       const { data: updated } = await updateLead(leadId, { lead_status: status });
       setLeads((prev) => prev.map((l) => (l.id === leadId ? updated : l)));
       setSelectedLead((prev) => (prev?.id === leadId ? updated : prev));
-      notify('Lead stage updated.');
+      notify(t('toast.leadStageUpdated'));
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Failed to update lead stage.');
+      notify(err instanceof Error ? err.message : t('toast.leadStageFail'));
     }
   }
 
   async function handleSaveLeadDetails(
     leadId: string,
-    patch: { lead_status?: LeadStatus; notes?: string }
+    patch: { lead_status?: LeadStatus; notes?: string; tags?: string[] }
   ) {
     try {
       const { data: updated } = await updateLead(leadId, patch);
       setLeads((prev) => prev.map((l) => (l.id === leadId ? updated : l)));
       setSelectedLead(updated);
-      notify('Lead details saved.');
+      notify(t('toast.leadDetailsSaved'));
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Failed to save changes.');
+      notify(err instanceof Error ? err.message : t('toast.saveChangesFail'));
     }
   }
 
@@ -355,9 +411,138 @@ export default function App() {
       setSelectedLead(null);
       const campRes = await fetchCampaigns();
       setCampaigns(campRes.data);
-      notify('Lead deleted.');
+      void refreshAccountUsage();
+      notify(t('toast.leadDeleted'));
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Failed to delete lead.');
+      notify(err instanceof Error ? err.message : t('toast.leadDeleteFail'));
+    }
+  }
+
+  async function handleBulkUpdateLeads(payload: {
+    lead_ids: string[];
+    lead_status?: LeadStatus;
+    add_tag?: string;
+    remove_tag?: string;
+  }) {
+    try {
+      const res = await bulkUpdateLeads(payload);
+      const updatedMap = new Map(res.data.map((item) => [item.id, item]));
+      setLeads((prev) => prev.map((l) => updatedMap.get(l.id) ?? l));
+      setSelectedLead((prev) => (prev ? updatedMap.get(prev.id) ?? prev : null));
+      notify(t('toast.bulkUpdated', { count: res.updatedCount }));
+    } catch (err) {
+      notify(err instanceof Error ? err.message : t('toast.bulkUpdateFail'));
+      throw err;
+    }
+  }
+
+  async function handleBulkDeleteLeads(leadIds: string[]) {
+    try {
+      const res = await bulkDeleteLeads(leadIds);
+      const deletedSet = new Set(leadIds);
+      setLeads((prev) => prev.filter((l) => !deletedSet.has(l.id)));
+      setSelectedLead((prev) => (prev && deletedSet.has(prev.id) ? null : prev));
+      const campRes = await fetchCampaigns().catch(() => null);
+      if (campRes?.data) setCampaigns(campRes.data);
+      void refreshAccountUsage();
+      notify(t('toast.bulkDeleted', { count: res.deletedCount }));
+    } catch (err) {
+      notify(err instanceof Error ? err.message : t('toast.bulkDeleteFail'));
+      throw err;
+    }
+  }
+
+  async function handleDeduplicateLeads() {
+    try {
+      const res = await deduplicateLeads();
+      await loadWorkspaceData(selectedCampaignId);
+      if (res.removedCount > 0) {
+        notify(
+          t('toast.dedupeMerged', {
+            groups: res.mergedGroups,
+            removed: res.removedCount,
+          })
+        );
+      } else {
+        notify(t('toast.dedupeNone'));
+      }
+    } catch (err) {
+      notify(err instanceof Error ? err.message : t('toast.dedupeFail'));
+    }
+  }
+
+  async function handleSaveSegment(name: string, filters: SavedSegmentFilters) {
+    if (!user) return;
+    try {
+      const res = await createSavedSegment({ name, filters });
+      if (res.cloudBacked && res.data) {
+        setSegmentsCloudBacked(true);
+        setSegments((prev) => [res.data!, ...prev]);
+        notify(t('toast.viewSaved', { name }));
+        return;
+      }
+      // Graceful browser storage fallback when optional cloud collection isn't provisioned yet
+      setSegmentsCloudBacked(false);
+      const localRecord: SavedSegmentRecord = {
+        id: `local_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+        owner_id: user.id,
+        name,
+        filters,
+        date_created: new Date().toISOString(),
+      };
+      setSegments((prev) => {
+        const next = [localRecord, ...prev];
+        writeLocalSegments(user.id, next);
+        return next;
+      });
+      notify(t('toast.viewSaved', { name }));
+    } catch (err) {
+      notify(err instanceof Error ? err.message : t('toast.viewSaveFail'));
+      throw err;
+    }
+  }
+
+  async function handleDeleteSegment(segmentId: string) {
+    if (!user) return;
+    try {
+      if (segmentsCloudBacked && !segmentId.startsWith('local_')) {
+        await deleteSavedSegment(segmentId);
+      }
+      setSegments((prev) => {
+        const next = prev.filter((s) => s.id !== segmentId);
+        if (!segmentsCloudBacked || segmentId.startsWith('local_')) {
+          writeLocalSegments(user.id, next);
+        }
+        return next;
+      });
+      void refreshAccountUsage();
+      notify(t('toast.viewRemoved'));
+    } catch (err) {
+      notify(err instanceof Error ? err.message : t('toast.viewRemoveFail'));
+    }
+  }
+
+  async function handleExportLeadsCsv(leadIds: string[], filenamePrefix?: string) {
+    try {
+      const result = await downloadServerLeadsCsv({
+        leadIds,
+        campaignId: selectedCampaignId,
+        filenamePrefix,
+      });
+      if (result.truncated) {
+        notify(
+          t('toast.exportTruncated', {
+            exported: result.exportedCount,
+            total: result.totalRequested,
+            plan: getPlanLabel(result.planLabel),
+            limit: result.exportLimit,
+          })
+        );
+      } else {
+        notify(t('toast.exportSuccess', { count: result.exportedCount }));
+      }
+    } catch (err) {
+      notify(err instanceof Error ? err.message : t('toast.exportFail'));
     }
   }
 
@@ -368,13 +553,15 @@ export default function App() {
     setLeads((prev) => [created, ...prev]);
     const campRes = await fetchCampaigns();
     setCampaigns(campRes.data);
-    notify('Lead added.');
+    void refreshAccountUsage();
+    notify(t('toast.leadAdded'));
   }
 
   async function handleCreateCampaign(payload: { name: string; keywords: string[] }) {
     const { data: created } = await createCampaign(payload);
     setCampaigns((prev) => [created, ...prev]);
-    notify('Campaign created.');
+    void refreshAccountUsage();
+    notify(t('toast.campaignCreated'));
   }
 
   async function handleDeleteCampaign(id: string) {
@@ -386,9 +573,10 @@ export default function App() {
         const leadRes = await fetchLeads('all');
         setLeads(leadRes.data);
       }
-      notify('Campaign deleted.');
+      void refreshAccountUsage();
+      notify(t('toast.campaignDeleted'));
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Failed to delete campaign.');
+      notify(err instanceof Error ? err.message : t('toast.campaignDeleteFail'));
     }
   }
 
@@ -397,7 +585,8 @@ export default function App() {
     if (res?.data && typeof res.data === 'object') {
       setTokens((prev) => [res.data, ...prev]);
     }
-    notify('Extension sync token generated.');
+    void refreshAccountUsage();
+    notify(t('toast.tokenGenerated'));
     return { plain_token: res.plain_token };
   }
 
@@ -405,18 +594,25 @@ export default function App() {
     try {
       await revokeExtensionToken(id);
       setTokens((prev) => prev.filter((t) => t.id !== id));
-      notify('Sync token revoked.');
+      void refreshAccountUsage();
+      notify(t('toast.tokenRevoked'));
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Failed to revoke token.');
+      notify(err instanceof Error ? err.message : t('toast.tokenRevokeFail'));
     }
   }
+
+  const sectionTitles: Record<NavSection, string> = {
+    leads: t('section.leads'),
+    campaigns: t('section.campaigns'),
+    extension: t('section.extension'),
+  };
 
   if (checkingSession) {
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center">
         <div className="flex items-center gap-2.5 text-xs text-slate-500">
           <RefreshCw className="w-4 h-4 animate-spin text-blue-600" />
-          <span>Restoring workspace...</span>
+          <span>{t('app.restoring')}</span>
         </div>
       </div>
     );
@@ -437,6 +633,7 @@ export default function App() {
         activeSection={activeSection}
         onSelectSection={setActiveSection}
         user={user}
+        accountUsage={accountUsage}
         leadsCount={leads.length}
         campaignsCount={campaigns.length}
         downloadingExtension={downloadingExtension}
@@ -453,23 +650,24 @@ export default function App() {
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
-              aria-label="Open navigation"
+              aria-label={t('app.openNav')}
               className="lg:hidden p-1.5 text-slate-600 hover:text-slate-900 rounded-md"
             >
               <Menu className="w-5 h-5" />
             </button>
             <div className="flex items-center gap-2 text-sm truncate">
-              <span className="text-slate-400 hidden sm:inline">Workspace</span>
+              <span className="text-slate-400 hidden sm:inline">{t('app.workspace')}</span>
               <span className="text-slate-300 hidden sm:inline" aria-hidden="true">
                 /
               </span>
               <h1 className="font-bold text-slate-900 truncate">
-                {SECTION_TITLES[activeSection]}
+                {sectionTitles[activeSection]}
               </h1>
             </div>
           </div>
 
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2.5 shrink-0">
+            <LanguageToggle />
             <button
               type="button"
               onClick={() => loadWorkspaceData(selectedCampaignId)}
@@ -479,7 +677,7 @@ export default function App() {
               <RefreshCw
                 className={`w-3.5 h-3.5 ${loadingData ? 'animate-spin' : ''}`}
               />
-              <span>Refresh</span>
+              <span>{t('app.refresh')}</span>
             </button>
           </div>
         </header>
@@ -493,11 +691,19 @@ export default function App() {
               <LeadsView
                 leads={leads}
                 campaigns={campaigns}
+                segments={segments}
+                accountUsage={accountUsage}
                 selectedCampaignId={selectedCampaignId}
                 onSelectCampaign={handleSelectCampaignFilter}
                 loading={loadingData}
                 onSelectLead={setSelectedLead}
                 onUpdateStatus={handleUpdateLeadStatus}
+                onBulkUpdateLeads={handleBulkUpdateLeads}
+                onBulkDeleteLeads={handleBulkDeleteLeads}
+                onDeduplicateLeads={handleDeduplicateLeads}
+                onSaveSegment={handleSaveSegment}
+                onDeleteSegment={handleDeleteSegment}
+                onExportLeads={handleExportLeadsCsv}
                 onCreateLead={handleCreateLead}
                 onGoToExtension={() => setActiveSection('extension')}
               />
@@ -519,6 +725,7 @@ export default function App() {
             {activeSection === 'extension' && (
               <ExtensionSyncView
                 user={user}
+                accountUsage={accountUsage}
                 tokens={tokens}
                 syncLogs={syncLogs}
                 downloadingExtension={downloadingExtension}
@@ -527,7 +734,7 @@ export default function App() {
                 onRevokeToken={handleRevokeToken}
                 onAfterSyncTest={async () => {
                   await loadWorkspaceData(selectedCampaignId);
-                  notify('Extension test batch synced successfully.');
+                  notify(t('toast.testBatchSynced'));
                 }}
               />
             )}
@@ -545,7 +752,7 @@ export default function App() {
       {toast && (
         <div
           role="status"
-          className="fixed bottom-5 right-5 z-50 px-4 py-2.5 rounded-lg bg-slate-900 text-white text-xs shadow-lg"
+          className="fixed bottom-5 end-5 z-50 px-4 py-2.5 rounded-lg bg-slate-900 text-white text-xs shadow-lg"
         >
           {toast}
         </div>

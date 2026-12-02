@@ -7,38 +7,38 @@ This roadmap outlines the planned evolution of **MapLead Cloud** as a focused, C
 ## Current Baseline (Completed)
 
 - [x] Single-purpose, Chrome Web Store–compliant side-panel extension (**MapLead — Local Business Organizer & CRM Sync**) with trademark-safe branding, least-privilege permissions, and automatic website-based account pairing (zero embedded user credentials)
-- [x] Tactile 3D extension UI with persistent Light & Dark mode
-- [x] Local business batch collection with live progress metrics, smart deduplication, and CSV/Excel export
+- [x] Tactile 3D extension UI with persistent Light & Dark mode and live Cloud Plan & Monthly Quota meter
+- [x] Thin-client local business batch collection requiring an authenticated MapLead Cloud account (all scoring, deduplication, and plan-gated CSV exports enforced server-side)
 - [x] Built-in **Official Website Enrichment** (per-domain permission prompt, homepage + same-origin `/contact` & `/about` deep scan for public emails, social profiles, and metadata)
 - [x] Multi-user web workspace with persistent `HttpOnly` cookie sessions and automatic token refresh
-- [x] Campaigns & Leads management (search, status pipeline, lead detail drawer, notes, CSV export)
-- [x] Production Docker / Coolify deployment support
+- [x] Campaigns & Leads management (search, status pipeline, lead detail drawer, notes, server-gated CSV export)
+- [x] Production Docker / Coolify deployment support with optional official Chrome Web Store Extension ID origin pinning
 
 ---
 
-## Phase 1 — Data Quality & High-Intent Lead Intelligence (High Impact / Quick Wins)
+## Phase 1 — Data Quality & High-Intent Lead Intelligence (Completed)
 
 **Goal:** Turn raw business listings into immediately actionable sales prospects with minimal manual sorting.
 
 ### 1.1 Automated Opportunity Signals & Lead Scoring
-- [ ] Compute a transparent **Lead Score (0–100)** and structured opportunity signals on lead ingest and enrichment:
+- [x] Compute a transparent **Lead Score (0–100)** and structured opportunity signals on lead ingest and enrichment:
   - `No Website` (high-value prospect for web design / agency outreach)
   - `Low Rating / Few Reviews` (reputation management & local SEO opportunity)
   - `Has Website, Missing Socials` (social media management opportunity)
   - `Verified Public Email` / `Multi-Channel Contactable`
-- [ ] Add quick opportunity filter tabs and sortable score column in the Leads table.
+- [x] Add quick opportunity filter tabs and sortable score column in the Leads table.
 
 ### 1.2 Bulk Actions & Smart Saved Segments
-- [ ] Add multi-row checkbox selection in the Leads table with a contextual bulk toolbar:
+- [x] Add multi-row checkbox selection in the Leads table with a contextual bulk toolbar:
   - Bulk update CRM stage (`New` → `Qualified` → `Contacted`, etc.)
   - Bulk add/remove tags
   - Bulk export selected leads to CSV
   - Bulk delete with confirmation
-- [ ] Add combined multi-criteria filtering (has email, has website, rating range, city, opportunity signal, status) with **Saved Views / Smart Segments** per user.
+- [x] Add combined multi-criteria filtering (has email, has website, rating range, city, opportunity signal, status) with **Saved Views / Smart Segments** per user.
 
 ### 1.3 Cross-Campaign Smart Deduplication & Merging
-- [ ] Detect duplicates across campaigns by normalized phone, website domain, or listing URL key.
-- [ ] Merge new enrichment data into existing leads without overwriting user-authored CRM status, tags, or notes.
+- [x] Detect duplicates across campaigns by normalized phone, website domain, or listing URL key.
+- [x] Merge new enrichment data into existing leads without overwriting user-authored CRM status, tags, or notes.
 
 ---
 
@@ -98,8 +98,9 @@ This roadmap outlines the planned evolution of **MapLead Cloud** as a focused, C
   - Best-performing queries, cities, and business categories by reply/win rate.
 
 ### 4.2 Usage Quotas, Plans & Billing
-- [ ] Introduce monthly usage meters (synced leads, enriched websites, outreach drafts) visible in the account area.
-- [ ] Enforce server-side plan limits (`Free`, `Pro`, `Agency`) and integrate subscription billing with automated webhook plan upgrades.
+- [x] Introduce monthly usage meters (synced leads, connected browsers, plan limits) visible in both the web workspace and the Chrome extension side panel.
+- [x] Enforce server-side plan limits (`Free`, `Pro`, `Agency`), connected browser token caps, sliding-window rate limiting, server-gated CSV exports, and production Chrome Web Store Origin pinning.
+- [ ] Integrate subscription checkout & automated payment webhooks for self-serve plan upgrades.
 
 ### 4.3 Multi-User Team Workspaces
 - [ ] Support shared team workspaces with role-based access (`Owner`, `Manager`, `Sales Rep`).

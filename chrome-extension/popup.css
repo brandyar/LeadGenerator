@@ -1,6 +1,7 @@
 :root {
   color-scheme: light;
   --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
+  --font-fa: "Vazirmatn", "Vazir", "Tahoma", "Segoe UI", system-ui, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 
   /* Light Mode Palette & 3D Depth Tokens */
@@ -602,6 +603,38 @@ textarea:focus {
 
 :root[data-theme="dark"] .btn.btn-icon-toggle .icon-moon {
   display: none;
+}
+
+/* Header Language Toggle Button (exact 28px match) */
+.btn.btn-lang-toggle {
+  min-width: 28px;
+  height: 28px;
+  min-height: 28px;
+  padding: 0 7px;
+  border-radius: var(--radius-sm);
+  border-color: var(--border);
+  background: linear-gradient(180deg, var(--btn-neutral-top) 0%, var(--btn-neutral-bottom) 100%);
+  color: var(--ink-secondary);
+  font-family: var(--font-fa);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0;
+  box-shadow:
+    0 1.5px 0 var(--btn-neutral-lip),
+    0 2px 4px rgb(15 23 42 / 7%),
+    inset 0 1px 0 var(--surface-highlight);
+}
+
+.btn.btn-lang-toggle:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  background: linear-gradient(180deg, var(--btn-neutral-hover-top) 0%, var(--btn-neutral-hover-bottom) 100%);
+  color: var(--ink);
+}
+
+.btn.btn-lang-toggle:active:not(:disabled) {
+  box-shadow:
+    0 0 0 var(--btn-neutral-lip),
+    inset 0 1.5px 2px rgb(15 23 42 / 12%);
 }
 
 /* Header Cloud Toggle Button */
@@ -1213,16 +1246,103 @@ td a:hover {
     inset 0 2px 4px rgb(2 6 23 / 35%);
 }
 
+.quota-strip {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 7px 10px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  box-shadow: var(--card-shadow);
+}
+
+.quota-strip[data-state="disconnected"],
+.quota-strip[data-state="limit"] {
+  border-color: var(--danger-border, rgba(220, 38, 38, 0.28));
+}
+
+.quota-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.quota-plan {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.quota-count {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  text-align: right;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.quota-action {
+  flex: 0 0 auto;
+  border: 1px solid var(--border);
+  background: var(--surface-muted);
+  color: var(--ink);
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.quota-action:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.quota-track {
+  width: 100%;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--surface-muted);
+  overflow: hidden;
+}
+
+.quota-fill {
+  display: block;
+  height: 100%;
+  width: 0%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 0.25s ease;
+}
+
+.quota-fill[data-level="warn"] {
+  background: #d97706;
+}
+
+.quota-fill[data-level="limit"] {
+  background: #dc2626;
+}
+
 .footer-utilities {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr)) auto;
+  grid-template-columns: 1fr auto auto;
   gap: 6px;
   align-items: center;
 }
 
 .footer-utilities .btn-outline {
   min-height: 32px;
-  padding: 5px 8px;
+  padding: 5px 10px;
   font-size: 11px;
   font-weight: 600;
 }
@@ -1331,3 +1451,81 @@ td a:hover {
     animation-duration: 0.01ms !important;
   }
 }
+
+/* ==========================================================================
+   Persian & Right-to-Left (RTL) Standard Layout
+   ========================================================================== */
+
+:root[dir="rtl"],
+:root[lang="fa"] {
+  --font-sans: var(--font-fa);
+}
+
+:root[dir="rtl"] body,
+:root[lang="fa"] body {
+  letter-spacing: 0;
+}
+
+:root[dir="rtl"] h1,
+:root[dir="rtl"] .section-label,
+:root[dir="rtl"] .btn,
+:root[dir="rtl"] .badge,
+:root[dir="rtl"] th {
+  letter-spacing: 0;
+}
+
+:root[dir="rtl"] .badge {
+  text-transform: none;
+}
+
+:root[dir="rtl"] table {
+  text-align: right;
+}
+
+:root[dir="rtl"] .dash-value.highlight {
+  text-align: left;
+}
+
+:root[dir="rtl"] .dash-metric + .dash-metric {
+  border-left: none;
+  border-right: 1px solid var(--border-subtle);
+}
+
+:root[dir="rtl"] .cloud-account-host {
+  padding-left: 0;
+  padding-right: 13px;
+  text-align: right;
+}
+
+:root[dir="rtl"] .enrichment-progress-details span:last-child {
+  text-align: left;
+}
+
+:root[dir="rtl"] .quota-count {
+  text-align: left;
+}
+
+:root[dir="rtl"] .rtl-flip {
+  transform: scaleX(-1);
+}
+
+[dir="ltr"],
+.lead-email,
+.cloud-input[type="url"],
+.cloud-input[type="password"] {
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+
+:root[dir="rtl"] .cloud-input[type="url"],
+:root[dir="rtl"] .cloud-input[type="password"] {
+  text-align: left;
+}
+
+:root[dir="rtl"] #leadsTable td:nth-child(2),
+:root[dir="rtl"] #leadsTable td:nth-child(3) {
+  direction: ltr;
+  unicode-bidi: isolate;
+  text-align: right;
+}
+

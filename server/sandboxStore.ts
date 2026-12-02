@@ -1,12 +1,26 @@
 import crypto from 'crypto';
 import type {
+  AccountUsageSummary,
   CloudUser,
+  ExtensionEntitlements,
   ExtensionTokenRecord,
   LeadRecord,
   LeadStatus,
+  SavedSegmentFilters,
+  SavedSegmentRecord,
   ScrapeCampaign,
   SyncLogRecord,
 } from '../src/types.ts';
+import {
+  findDuplicateLeadClusters,
+  getLeadDedupeKeys,
+  mergeLeadDataNonDestructive,
+} from '../src/lib/leadIntelligence.ts';
+import {
+  buildAccountUsageSummary,
+  createQuotaError,
+  getMonthWindow,
+} from './plans.ts';
 
 interface StoredUser extends CloudUser {
   passwordHash: string;
@@ -25,6 +39,7 @@ const campaigns: ScrapeCampaign[] = [];
 const leads: LeadRecord[] = [];
 const extensionTokens: StoredToken[] = [];
 const syncLogs: SyncLogRecord[] = [];
+const savedSegments: SavedSegmentRecord[] = [];
 
 function hashPassword(password: string, salt: string): string {
   return crypto.scryptSync(password, salt, 64).toString('hex');
@@ -281,6 +296,23 @@ function seedWorkspaceForUser(userId: string) {
   ];
 
   leads.unshift(...sampleLeads);
+
+  savedSegments.unshift(
+    {
+      id: crypto.randomUUID(),
+      owner_id: userId,
+      name: 'Web Design Prospects (No Website)',
+      filters: { signal: 'no_website', sortBy: 'score_desc' },
+      date_created: now.toISOString(),
+    },
+    {
+      id: crypto.randomUUID(),
+      owner_id: userId,
+      name: 'Email-Ready Top Prospects',
+      filters: { hasEmail: true, ratingFilter: '4.5_plus', sortBy: 'score_desc' },
+      date_created: now.toISOString(),
+    }
+  );
 }
 
 export function sandboxRegister(params: {
@@ -485,6 +517,135 @@ export function sandboxDeleteLead(ownerId: string, leadId: string): boolean {
   return true;
 }
 
+export function sandboxBulkUpdateLeads(
+  ownerId: string,
+  leadIds: string[],
+  patch: { lead_status?: LeadStatus; add_tag?: string; remove_tag?: string }
+): LeadRecord[] {
+  const idSet = new Set(leadIds);
+  const updated: LeadRecord[] = [];
+  const nowIso = new Date().toISOString();
+
+  for (const lead of leads) {
+    if (lead.owner_id !== ownerId || !idSet.has(lead.id)) continue;
+    if (patch.lead_status) {
+      lead.lead_status = patch.lead_status;
+    }
+    if (patch.add_tag) {
+      const current = Array.isArray(lead.tags) ? lead.tags : [];
+      const exists = current.some((t) => t.toLowerCase() === patch.add_tag!.toLowerCase());
+      if (!exists) {
+        lead.tags = [...current, patch.add_tag].slice(0, 15);
+      }
+    }
+    if (patch.remove_tag) {
+      const target = patch.remove_tag.toLowerCase();
+      lead.tags = (Array.isArray(lead.tags) ? lead.tags : []).filter(
+        (t) => t.toLowerCase() !== target
+      );
+    }
+    lead.date_updated = nowIso;
+    updated.push(lead);
+  }
+  return updated;
+}
+
+export function sandboxBulkDeleteLeads(ownerId: string, leadIds: string[]): number {
+  const idSet = new Set(leadIds);
+  let removed = 0;
+  for (let i = leads.length - 1; i >= 0; i--) {
+    const item = leads[i];
+    if (item.owner_id === ownerId && idSet.has(item.id)) {
+      leads.splice(i, 1);
+      removed += 1;
+      if (item.campaign_id) {
+        const camp = campaigns.find(
+          (c) => c.id === item.campaign_id && c.owner_id === ownerId
+        );
+        if (camp && camp.total_leads > 0) {
+          camp.total_leads -= 1;
+        }
+      }
+    }
+  }
+  return removed;
+}
+
+export function sandboxDeduplicateLeads(ownerId: string): {
+  mergedGroups: number;
+  removedCount: number;
+  remainingCount: number;
+} {
+  const ownerLeads = leads.filter((l) => l.owner_id === ownerId);
+  const clusters = findDuplicateLeadClusters(ownerLeads);
+  const idsToDelete = new Set<string>();
+  const nowIso = new Date().toISOString();
+
+  for (const cluster of clusters) {
+    const primary = cluster[0];
+    for (let i = 1; i < cluster.length; i++) {
+      const dup = cluster[i];
+      const merged = mergeLeadDataNonDestructive(primary, dup, {
+        preserveCampaignId: true,
+        mergeCrmFields: true,
+      });
+      Object.assign(primary, merged, { date_updated: nowIso });
+      idsToDelete.add(dup.id);
+    }
+  }
+
+  let removedCount = 0;
+  for (let i = leads.length - 1; i >= 0; i--) {
+    if (leads[i].owner_id === ownerId && idsToDelete.has(leads[i].id)) {
+      leads.splice(i, 1);
+      removedCount += 1;
+    }
+  }
+
+  // Recompute campaign counts accurately
+  for (const camp of campaigns) {
+    if (camp.owner_id !== ownerId) continue;
+    const campLeads = leads.filter((l) => l.owner_id === ownerId && l.campaign_id === camp.id);
+    camp.total_leads = campLeads.length;
+    camp.enriched_count = campLeads.filter(
+      (l) => Boolean(l.primary_email || l.social_links.length > 0)
+    ).length;
+  }
+
+  const remainingCount = leads.filter((l) => l.owner_id === ownerId).length;
+  return {
+    mergedGroups: clusters.length,
+    removedCount,
+    remainingCount,
+  };
+}
+
+export function sandboxListSegments(ownerId: string): SavedSegmentRecord[] {
+  return savedSegments.filter((s) => s.owner_id === ownerId);
+}
+
+export function sandboxCreateSegment(
+  ownerId: string,
+  input: { name: string; filters: SavedSegmentFilters }
+): SavedSegmentRecord {
+  const record: SavedSegmentRecord = {
+    id: crypto.randomUUID(),
+    owner_id: ownerId,
+    name: input.name,
+    filters: input.filters,
+    date_created: new Date().toISOString(),
+  };
+  savedSegments.unshift(record);
+  return record;
+}
+
+export function sandboxDeleteSegment(ownerId: string, segmentId: string): boolean {
+  const idx = savedSegments.findIndex((s) => s.id === segmentId && s.owner_id === ownerId);
+  if (idx === -1) return false;
+  savedSegments.splice(idx, 1);
+  return true;
+}
+
 export function sandboxListTokens(ownerId: string): ExtensionTokenRecord[] {
   return extensionTokens
     .filter((t) => t.owner_id === ownerId)
@@ -524,6 +685,61 @@ export function sandboxListSyncLogs(ownerId: string): SyncLogRecord[] {
   return syncLogs.filter((s) => s.owner_id === ownerId).slice(0, 25);
 }
 
+export function sandboxGetAccountUsage(ownerId: string): AccountUsageSummary {
+  const user = usersById.get(ownerId);
+  const { startMs } = getMonthWindow();
+  const ownerLeads = leads.filter((l) => l.owner_id === ownerId);
+  const leadsThisMonth = ownerLeads.filter((l) => {
+    const ts = Date.parse(l.date_created || l.scraped_at || '');
+    return !Number.isNaN(ts) && ts >= startMs;
+  }).length;
+
+  const campaignsCount = campaigns.filter((c) => c.owner_id === ownerId).length;
+  const activeTokens = extensionTokens.filter(
+    (t) => t.owner_id === ownerId && t.is_active
+  ).length;
+  const savedViewsCount = savedSegments.filter((s) => s.owner_id === ownerId).length;
+
+  return buildAccountUsageSummary({
+    plan: user?.plan ?? 'free',
+    leadsThisMonth,
+    totalLeads: ownerLeads.length,
+    campaignsCount,
+    activeTokens,
+    savedViewsCount,
+  });
+}
+
+export function sandboxGetExtensionEntitlements(tokenHash: string): ExtensionEntitlements {
+  const tokenRecord = extensionTokens.find(
+    (t) => t.token_hash === tokenHash && t.is_active
+  );
+  if (!tokenRecord) {
+    const err = new Error('Invalid or revoked extension sync token.') as Error & {
+      status?: number;
+    };
+    err.status = 401;
+    throw err;
+  }
+
+  const usage = sandboxGetAccountUsage(tokenRecord.owner_id);
+  const canCollect = usage.remaining_leads_this_month > 0;
+  return {
+    ok: true,
+    plan: usage.plan,
+    plan_label: usage.plan_label,
+    limits: usage.limits,
+    leads_this_month: usage.leads_this_month,
+    remaining_leads_this_month: usage.remaining_leads_this_month,
+    active_tokens: usage.active_tokens,
+    can_collect: canCollect,
+    month_resets_at: usage.month_resets_at,
+    message: canCollect
+      ? undefined
+      : `Monthly limit reached (${usage.leads_this_month}/${usage.limits.monthlyLeads} leads on ${usage.plan_label} plan).`,
+  };
+}
+
 export function sandboxIngestExtensionBatch(params: {
   tokenHash: string;
   campaignName: string;
@@ -548,10 +764,19 @@ export function sandboxIngestExtensionBatch(params: {
   }
 
   const ownerId = tokenRecord.owner_id;
+  const usageBefore = sandboxGetAccountUsage(ownerId);
+  const remainingMonthlyQuota = usageBefore.remaining_leads_this_month;
+
   let campaign = campaigns.find(
     (c) => c.owner_id === ownerId && c.name === params.campaignName
   );
   if (!campaign) {
+    if (usageBefore.campaigns_count >= usageBefore.limits.maxCampaigns) {
+      throw createQuotaError(
+        `Campaign limit reached (${usageBefore.campaigns_count}/${usageBefore.limits.maxCampaigns} on ${usageBefore.plan_label} plan). Delete an old campaign or upgrade in MapLead Cloud.`,
+        402
+      );
+    }
     campaign = sandboxCreateCampaign(ownerId, {
       name: params.campaignName,
       keywords: params.keywords,
@@ -563,44 +788,50 @@ export function sandboxIngestExtensionBatch(params: {
 
   let insertedCount = 0;
   let updatedCount = 0;
+  let quotaSkippedCount = 0;
 
   for (const item of params.leads) {
+    const incomingKeys = new Set(getLeadDedupeKeys(item));
     const existing = leads.find((l) => {
       if (l.owner_id !== ownerId) return false;
-      if (item.maps_url_key && l.maps_url_key === item.maps_url_key) return true;
-      if (item.phone && l.phone === item.phone) return true;
-      if (!item.maps_url_key && item.category === 'Web Contact' && item.website_host) {
-        if (l.website_host === item.website_host && l.category === 'Web Contact') return true;
-      }
-      if (!item.maps_url_key && item.primary_email && l.primary_email === item.primary_email) {
-        if (item.category === 'Web Contact' || l.business_name === item.business_name) return true;
-      }
-      if (!item.maps_url_key && item.business_name && item.website) {
-        if (l.business_name === item.business_name && l.website === item.website) return true;
-      }
-      return false;
+      const existingKeys = getLeadDedupeKeys(l);
+      return existingKeys.some((k) => incomingKeys.has(k));
     });
 
     if (existing) {
-      Object.assign(existing, item, {
-        campaign_id: campaign.id,
+      const merged = mergeLeadDataNonDestructive(existing, item, {
+        preserveCampaignId: true,
+        mergeCrmFields: false,
+      });
+      Object.assign(existing, merged, {
         date_updated: new Date().toISOString(),
       });
       updatedCount += 1;
     } else {
+      if (insertedCount >= remainingMonthlyQuota) {
+        quotaSkippedCount += 1;
+        continue;
+      }
       sandboxCreateLead(ownerId, {
         ...item,
         campaign_id: campaign.id,
         lead_status: 'new',
-        tags: ['Chrome Extension'],
+        tags: [],
         notes: '',
       });
       insertedCount += 1;
     }
   }
 
+  if (insertedCount === 0 && updatedCount === 0 && quotaSkippedCount > 0) {
+    throw createQuotaError(
+      `Monthly lead quota reached (${usageBefore.leads_this_month}/${usageBefore.limits.monthlyLeads} leads on ${usageBefore.plan_label} plan). Upgrade your plan in MapLead Cloud to sync more leads.`,
+      402
+    );
+  }
+
   tokenRecord.last_used_at = new Date().toISOString();
-  tokenRecord.total_synced += params.leads.length;
+  tokenRecord.total_synced += insertedCount + updatedCount;
 
   syncLogs.unshift({
     id: crypto.randomUUID(),
@@ -619,5 +850,7 @@ export function sandboxIngestExtensionBatch(params: {
     receivedCount: params.leads.length,
     insertedCount,
     updatedCount,
+    quotaSkippedCount,
+    usage: sandboxGetAccountUsage(ownerId),
   };
 }

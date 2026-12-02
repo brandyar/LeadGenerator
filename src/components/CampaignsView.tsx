@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { ArrowUpRight, Plus, Trash2, X } from 'lucide-react';
 import type { ScrapeCampaign } from '../types';
-import { formatShortDate } from '../lib/api';
+import { useI18n } from '../lib/i18n';
 
 interface CampaignsViewProps {
   campaigns: ScrapeCampaign[];
@@ -11,12 +11,6 @@ interface CampaignsViewProps {
   onOpenCampaignLeads: (campaignId: string) => void;
 }
 
-const SOURCE_LABELS: Record<ScrapeCampaign['source'], string> = {
-  chrome_extension: 'Chrome Extension',
-  manual: 'Manual',
-  csv_import: 'CSV Import',
-};
-
 export function CampaignsView({
   campaigns,
   loading,
@@ -24,6 +18,7 @@ export function CampaignsView({
   onDeleteCampaign,
   onOpenCampaignLeads,
 }: CampaignsViewProps) {
+  const { t, formatDate, getSourceLabel } = useI18n();
   const [showModal, setShowModal] = useState(false);
   const [name, setName] = useState('');
   const [keywordsInput, setKeywordsInput] = useState('');
@@ -44,7 +39,7 @@ export function CampaignsView({
       setKeywordsInput('');
       setShowModal(false);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to create campaign.');
+      setError(err instanceof Error ? err.message : t('campaigns.createFail'));
     } finally {
       setSaving(false);
     }
@@ -55,11 +50,8 @@ export function CampaignsView({
       <div className="bg-white border border-slate-200 rounded-xl">
         <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-4">
           <div>
-            <h2 className="text-sm font-bold text-slate-900">Scrape Campaigns</h2>
-            <p className="text-xs text-slate-500 mt-1">
-              Each batch keyword sync from your Chrome extension is automatically grouped into a
-              campaign list.
-            </p>
+            <h2 className="text-sm font-bold text-slate-900">{t('campaigns.title')}</h2>
+            <p className="text-xs text-slate-500 mt-1">{t('campaigns.subtitle')}</p>
           </div>
           <button
             type="button"
@@ -67,7 +59,7 @@ export function CampaignsView({
             className="h-9 px-3.5 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
           >
             <Plus className="w-3.5 h-3.5" />
-            <span>New Campaign</span>
+            <span>{t('campaigns.newCampaign')}</span>
           </button>
         </div>
 
@@ -76,30 +68,27 @@ export function CampaignsView({
             {Array.from({ length: 3 }).map((_, idx) => (
               <div key={idx} className="p-5 animate-pulse flex items-center gap-4">
                 <div className="h-4 bg-slate-200 rounded w-56" />
-                <div className="h-4 bg-slate-100 rounded w-32 ml-auto" />
+                <div className="h-4 bg-slate-100 rounded w-32 ms-auto" />
               </div>
             ))}
           </div>
         ) : campaigns.length === 0 ? (
           <div className="py-14 px-6 text-center">
-            <p className="text-sm font-medium text-slate-900">No campaigns yet</p>
-            <p className="text-xs text-slate-500 mt-1.5">
-              Sync a batch from your Chrome extension or create a campaign manually to organize your
-              leads.
-            </p>
+            <p className="text-sm font-medium text-slate-900">{t('campaigns.emptyTitle')}</p>
+            <p className="text-xs text-slate-500 mt-1.5">{t('campaigns.emptyDesc')}</p>
           </div>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
+            <table className="w-full text-start border-collapse">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50/70 text-[11px] font-medium text-slate-500">
-                  <th className="py-2.5 px-5 font-medium">Campaign Name</th>
-                  <th className="py-2.5 px-4 font-medium">Batch Keywords</th>
-                  <th className="py-2.5 px-4 font-medium">Source</th>
-                  <th className="py-2.5 px-4 font-medium text-right">Leads</th>
-                  <th className="py-2.5 px-4 font-medium text-right">Enriched</th>
-                  <th className="py-2.5 px-4 font-medium">Created</th>
-                  <th className="py-2.5 px-5 font-medium text-right">Actions</th>
+                  <th className="py-2.5 px-5 font-medium text-start">{t('campaigns.colName')}</th>
+                  <th className="py-2.5 px-4 font-medium text-start">{t('campaigns.colKeywords')}</th>
+                  <th className="py-2.5 px-4 font-medium text-start">{t('campaigns.colSource')}</th>
+                  <th className="py-2.5 px-4 font-medium text-end">{t('campaigns.colLeads')}</th>
+                  <th className="py-2.5 px-4 font-medium text-end">{t('campaigns.colEnriched')}</th>
+                  <th className="py-2.5 px-4 font-medium text-start">{t('campaigns.colCreated')}</th>
+                  <th className="py-2.5 px-5 font-medium text-end">{t('campaigns.colActions')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-xs">
@@ -117,32 +106,33 @@ export function CampaignsView({
                         {camp.keywords.length > 0 ? camp.keywords.join(' · ') : '—'}
                       </td>
                       <td className="py-3.5 px-4 text-slate-500 whitespace-nowrap">
-                        {SOURCE_LABELS[camp.source] || camp.source}
+                        {getSourceLabel(camp.source)}
                       </td>
-                      <td className="py-3.5 px-4 text-right font-mono tabular-nums text-slate-900">
+                      <td className="py-3.5 px-4 text-end font-mono tabular-nums text-slate-900">
                         {camp.total_leads}
                       </td>
-                      <td className="py-3.5 px-4 text-right font-mono tabular-nums text-slate-600">
+                      <td className="py-3.5 px-4 text-end font-mono tabular-nums text-slate-600">
                         {camp.enriched_count}{' '}
                         <span className="text-slate-400">({enrichPercent}%)</span>
                       </td>
                       <td className="py-3.5 px-4 text-slate-500 whitespace-nowrap">
-                        {formatShortDate(camp.date_created)}
+                        {formatDate(camp.date_created)}
                       </td>
-                      <td className="py-3.5 px-5 text-right whitespace-nowrap">
+                      <td className="py-3.5 px-5 text-end whitespace-nowrap">
                         <div className="inline-flex items-center gap-3">
                           <button
                             type="button"
                             onClick={() => onOpenCampaignLeads(camp.id)}
                             className="text-blue-600 hover:text-blue-800 font-medium inline-flex items-center gap-1"
                           >
-                            <span>View Leads</span>
-                            <ArrowUpRight className="w-3.5 h-3.5" />
+                            <span>{t('campaigns.viewLeads')}</span>
+                            <ArrowUpRight className="w-3.5 h-3.5 rtl:-scale-x-100" />
                           </button>
                           <button
                             type="button"
                             onClick={() => onDeleteCampaign(camp.id)}
-                            title="Delete campaign"
+                            title={t('campaigns.deleteTitle')}
+                            aria-label={t('campaigns.deleteTitle')}
                             className="p-1 text-slate-400 hover:text-red-600 rounded transition-colors"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
@@ -162,11 +152,11 @@ export function CampaignsView({
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40">
           <div className="bg-white border border-slate-200 rounded-xl w-full max-w-md p-6">
             <div className="flex items-center justify-between pb-4 border-b border-slate-200">
-              <h3 className="text-base font-bold text-slate-900">New Campaign</h3>
+              <h3 className="text-base font-bold text-slate-900">{t('campaigns.newCampaign')}</h3>
               <button
                 type="button"
                 onClick={() => setShowModal(false)}
-                aria-label="Close modal"
+                aria-label={t('leads.closeModal')}
                 className="p-1.5 text-slate-400 hover:text-slate-800 rounded-md"
               >
                 <X className="w-4 h-4" />
@@ -176,26 +166,26 @@ export function CampaignsView({
             <form onSubmit={handleCreate} className="mt-5 space-y-4">
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">
-                  Campaign name *
+                  {t('campaigns.fieldName')}
                 </label>
                 <input
                   required
                   value={name}
                   onChange={(e) => setName(e.target.value)}
-                  placeholder="Restaurants in Bologna"
+                  placeholder={t('campaigns.fieldNamePlaceholder')}
                   className="w-full h-9 px-3 text-xs border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
                 />
               </div>
 
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">
-                  Search keywords (one per line)
+                  {t('campaigns.fieldKeywords')}
                 </label>
                 <textarea
                   rows={3}
                   value={keywordsInput}
                   onChange={(e) => setKeywordsInput(e.target.value)}
-                  placeholder={'Restaurants in Bologna\nTrattoria Bologna'}
+                  placeholder={t('campaigns.fieldKeywordsPlaceholder')}
                   className="w-full p-3 text-xs border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
                 />
               </div>
@@ -212,14 +202,14 @@ export function CampaignsView({
                   onClick={() => setShowModal(false)}
                   className="h-9 px-4 text-xs font-medium text-slate-600 border border-slate-200 rounded-lg hover:bg-slate-50"
                 >
-                  Cancel
+                  {t('leads.cancel')}
                 </button>
                 <button
                   type="submit"
                   disabled={saving}
                   className="h-9 px-4 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-60"
                 >
-                  {saving ? 'Creating...' : 'Create Campaign'}
+                  {saving ? t('campaigns.creating') : t('campaigns.createBtn')}
                 </button>
               </div>
             </form>
