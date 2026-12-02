@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import fs from 'fs';
+import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import type {
@@ -898,16 +899,20 @@ async function createServer() {
         isValidId(req.body.campaign_id)
           ? req.body.campaign_id
           : undefined;
+
+      const usage = await getOwnerUsage(req);
+      const maxRows = usage.limits.maxExportRows;
+      const isUnlimited = maxRows === null;
+
       const requestedIds = Array.isArray(req.body?.lead_ids)
-        ? sanitizeLeadIds(req.body.lead_ids, 5000)
+        ? sanitizeLeadIds(req.body.lead_ids, isUnlimited ? Number.MAX_SAFE_INTEGER : 5000)
         : [];
 
-      const [usage, ownedLeads] = await Promise.all([
-        getOwnerUsage(req),
-        isDirectusConfigured()
-          ? directusListLeads(ownerId, req.authToken!, campaignId)
-          : Promise.resolve(sandboxListLeads(ownerId, campaignId)),
-      ]);
+      const ownedLeads = isDirectusConfigured()
+        ? await directusListLeads(ownerId, req.authToken!, campaignId, {
+            fetchAll: isUnlimited,
+          })
+        : sandboxListLeads(ownerId, campaignId);
 
       let targetLeads = ownedLeads;
       if (requestedIds.length > 0) {
@@ -922,9 +927,8 @@ async function createServer() {
         return;
       }
 
-      const maxRows = usage.limits.maxExportRows;
-      const truncated = targetLeads.length > maxRows;
-      const exportedLeads = truncated ? targetLeads.slice(0, maxRows) : targetLeads;
+      const truncated = maxRows !== null && targetLeads.length > maxRows;
+      const exportedLeads = truncated && maxRows !== null ? targetLeads.slice(0, maxRows) : targetLeads;
       const csv = buildServerLeadsCsv(exportedLeads);
       const dateSlug = new Date().toISOString().slice(0, 10);
 
@@ -936,7 +940,7 @@ async function createServer() {
       res.setHeader('Cache-Control', 'no-store');
       res.setHeader('X-Export-Row-Count', String(exportedLeads.length));
       res.setHeader('X-Export-Total-Requested', String(targetLeads.length));
-      res.setHeader('X-Export-Limit', String(maxRows));
+      res.setHeader('X-Export-Limit', maxRows === null ? 'unlimited' : String(maxRows));
       res.setHeader('X-Export-Truncated', truncated ? '1' : '0');
       res.setHeader('X-Plan-Label', usage.plan_label);
       res.send(csv);
@@ -1234,12 +1238,21 @@ async function createServer() {
     }
   });
 
+  const httpServer = http.createServer(app);
+  let viteServer: { close: () => Promise<void> } | null = null;
+
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
+    const disableHmr = process.env.DISABLE_HMR === 'true';
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: disableHmr ? false : { server: httpServer },
+        watch: disableHmr ? null : {},
+      },
       appType: 'spa',
     });
+    viteServer = vite;
     app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(__dirname, 'dist');
@@ -1251,10 +1264,33 @@ async function createServer() {
     }
   }
 
-  const PORT = Number(process.env.PORT) || 3000;
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`MapLead Cloud server listening on http://0.0.0.0:${PORT}`);
+  const portArgIndex = process.argv.indexOf('--port');
+  const cliPort =
+    portArgIndex !== -1 && process.argv[portArgIndex + 1]
+      ? Number(process.argv[portArgIndex + 1])
+      : NaN;
+  const hostArgIndex = process.argv.indexOf('--host');
+  const cliHost =
+    hostArgIndex !== -1 && process.argv[hostArgIndex + 1]
+      ? process.argv[hostArgIndex + 1]
+      : '';
+
+  const PORT =
+    (Number.isFinite(cliPort) && cliPort > 0 ? cliPort : Number(process.env.PORT)) || 3000;
+  const HOST = cliHost || '0.0.0.0';
+
+  httpServer.listen(PORT, HOST, () => {
+    console.log(`MapLead Cloud server listening on http://${HOST}:${PORT}`);
   });
+
+  const shutdown = () => {
+    httpServer.close(() => {
+      Promise.resolve(viteServer?.close()).finally(() => process.exit(0));
+    });
+    setTimeout(() => process.exit(0), 2000).unref();
+  };
+  process.once('SIGTERM', shutdown);
+  process.once('SIGINT', shutdown);
 }
 
 createServer().catch((err) => {

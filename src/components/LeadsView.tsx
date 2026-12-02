@@ -6,6 +6,7 @@ import {
   Bookmark,
   Download,
   ExternalLink,
+  FileText,
   GitMerge,
   Mail,
   Plus,
@@ -1157,6 +1158,7 @@ export function LeadsView({
                   const intel = intelligenceById.get(lead.id)!;
                   const socials = extractSocialBadges(lead);
                   const websiteHref = safeHref(lead.website);
+                  const contactPageHref = safeHref(lead.contact_page_url);
                   const locationText = [lead.city, lead.country].filter(Boolean).join(', ');
                   const isChecked = selectedIds.has(lead.id);
 
@@ -1327,6 +1329,26 @@ export function LeadsView({
                             </span>
                             <ExternalLink className="w-3 h-3 shrink-0" />
                           </a>
+                        )}
+                        {contactPageHref && (
+                          <div className="mt-0.5">
+                            <a
+                              href={contactPageHref}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              title={contactPageHref}
+                              className={`inline-flex items-center gap-1 text-[11px] font-medium hover:underline ${
+                                lead.has_contact_form ? 'text-emerald-700' : 'text-blue-600'
+                              }`}
+                            >
+                              <FileText className="w-3 h-3 shrink-0" />
+                              <span>
+                                {lead.has_contact_form
+                                  ? t('leads.contactForm')
+                                  : t('leads.contactPage')}
+                              </span>
+                            </a>
+                          </div>
                         )}
                       </td>
 

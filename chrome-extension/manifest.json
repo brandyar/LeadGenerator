@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "MapLead — Local Business Organizer & CRM Sync",
-  "version": "1.4.3",
+  "version": "1.4.4",
   "description": "Organize public local business listings, enrich their official websites for public contact details, and sync directly to your MapLead Cloud workspace.",
   "permissions": [
     "storage",

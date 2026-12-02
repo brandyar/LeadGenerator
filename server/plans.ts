@@ -26,7 +26,7 @@ export const PLAN_CATALOG: Record<PlanTier, PlanLimits> = {
     maxCampaigns: 50,
     maxActiveTokens: 3,
     maxSavedSegments: 25,
-    maxExportRows: 100000,
+    maxExportRows: null,
   },
   agency: {
     plan: 'agency',
@@ -35,15 +35,30 @@ export const PLAN_CATALOG: Record<PlanTier, PlanLimits> = {
     maxCampaigns: 500,
     maxActiveTokens: 10,
     maxSavedSegments: 100,
-    maxExportRows: 100000,
+    maxExportRows: null,
   },
 };
 
 export function normalizePlanTier(raw: unknown): PlanTier {
   if (typeof raw !== 'string') return 'free';
   const lowered = raw.trim().toLowerCase();
-  if (lowered === 'pro') return 'pro';
-  if (lowered === 'agency' || lowered === 'enterprise' || lowered === 'team') {
+  if (
+    lowered === 'pro' ||
+    lowered === 'paid' ||
+    lowered === 'starter' ||
+    lowered === 'plus' ||
+    lowered === 'premium' ||
+    lowered === 'business' ||
+    lowered === 'vip'
+  ) {
+    return 'pro';
+  }
+  if (
+    lowered === 'agency' ||
+    lowered === 'enterprise' ||
+    lowered === 'team' ||
+    lowered === 'unlimited'
+  ) {
     return 'agency';
   }
   return 'free';
@@ -183,6 +198,8 @@ export function buildServerLeadsCsv(leads: LeadRecord[]): string {
     'Category',
     'Phone Number',
     'Website',
+    'Contact Page URL',
+    'Has Contact Form',
     'Address',
     'City',
     'Country',
@@ -222,6 +239,8 @@ export function buildServerLeadsCsv(leads: LeadRecord[]): string {
       lead.category,
       lead.phone,
       lead.website,
+      lead.contact_page_url || '',
+      lead.has_contact_form ? 'Yes' : 'No',
       lead.address,
       lead.city,
       lead.country,

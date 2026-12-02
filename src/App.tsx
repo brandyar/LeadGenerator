@@ -535,7 +535,7 @@ export default function App() {
             exported: result.exportedCount,
             total: result.totalRequested,
             plan: getPlanLabel(result.planLabel),
-            limit: result.exportLimit,
+            limit: result.exportLimit ?? 0,
           })
         );
       } else {

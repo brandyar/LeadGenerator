@@ -590,44 +590,108 @@ export async function directusDeleteCampaign(
   });
 }
 
+function normalizeLeadRecord(item: LeadRecord): LeadRecord {
+  return {
+    ...item,
+    contact_page_url: typeof item.contact_page_url === 'string' ? item.contact_page_url : '',
+    has_contact_form: Boolean(item.has_contact_form),
+    emails: Array.isArray(item.emails) ? item.emails : [],
+    social_links: Array.isArray(item.social_links) ? item.social_links : [],
+    tags: Array.isArray(item.tags) ? item.tags : [],
+  };
+}
+
+/**
+ * Writes a lead payload to Directus and transparently retries without optional
+ * schema-extension fields (contact_page_url, has_contact_form) if Directus
+ * rejects them with HTTP 400/403 before those columns are added.
+ */
+async function directusWriteLeadWithFallback<T>(
+  path: string,
+  options: {
+    method: 'POST' | 'PATCH';
+    token?: string;
+    useAdmin?: boolean;
+    body: Record<string, unknown>;
+  }
+): Promise<T> {
+  try {
+    return await directusRequest<T>(path, options);
+  } catch (err) {
+    const status = (err as { status?: number })?.status;
+    const hasOptionalContactFields =
+      'contact_page_url' in options.body || 'has_contact_form' in options.body;
+    if ((status === 400 || status === 403) && hasOptionalContactFields) {
+      const {
+        contact_page_url: _omitUrl,
+        has_contact_form: _omitForm,
+        ...fallbackBody
+      } = options.body;
+      return directusRequest<T>(path, {
+        ...options,
+        body: fallbackBody,
+      });
+    }
+    throw err;
+  }
+}
+
 export async function directusListLeads(
   ownerId: string,
   userToken: string,
-  campaignId?: string
+  campaignId?: string,
+  options?: { fetchAll?: boolean }
 ): Promise<LeadRecord[]> {
-  const query = new URLSearchParams({
-    'filter[owner_id][_eq]': ownerId,
-    sort: '-date_created',
-    limit: '500',
-  });
-  if (campaignId && isValidId(campaignId)) {
-    query.set('filter[campaign_id][_eq]', campaignId);
-  }
-  let items: LeadRecord[] | undefined;
-  try {
-    items = await directusRequest<LeadRecord[]>(`/items/leads?${query.toString()}`, {
-      ...getServiceAuth(userToken),
+  const PAGE_SIZE = 500;
+  const fetchAll = Boolean(options?.fetchAll);
+  const allItems: LeadRecord[] = [];
+  let useSort = true;
+  let offset = 0;
+
+  while (true) {
+    const query = new URLSearchParams({
+      'filter[owner_id][_eq]': ownerId,
+      limit: String(PAGE_SIZE),
+      offset: String(offset),
     });
-  } catch (err) {
-    const status = (err as { status?: number })?.status;
-    if (status === 400 || status === 403) {
-      query.delete('sort');
+    if (useSort) {
+      query.set('sort', '-date_created');
+    }
+    if (campaignId && isValidId(campaignId)) {
+      query.set('filter[campaign_id][_eq]', campaignId);
+    }
+
+    let items: LeadRecord[] | undefined;
+    try {
       items = await directusRequest<LeadRecord[]>(`/items/leads?${query.toString()}`, {
         ...getServiceAuth(userToken),
       });
-    } else {
-      throw err;
+    } catch (err) {
+      const status = (err as { status?: number })?.status;
+      if (useSort && (status === 400 || status === 403)) {
+        useSort = false;
+        query.delete('sort');
+        items = await directusRequest<LeadRecord[]>(`/items/leads?${query.toString()}`, {
+          ...getServiceAuth(userToken),
+        });
+      } else {
+        throw err;
+      }
     }
+
+    if (!Array.isArray(items) || items.length === 0) break;
+
+    for (const item of items) {
+      if (item && typeof item === 'object') {
+        allItems.push(normalizeLeadRecord(item));
+      }
+    }
+
+    if (!fetchAll || items.length < PAGE_SIZE) break;
+    offset += PAGE_SIZE;
   }
-  if (!Array.isArray(items)) return [];
-  return items
-    .filter((item): item is LeadRecord => Boolean(item && typeof item === 'object'))
-    .map((item) => ({
-      ...item,
-      emails: Array.isArray(item.emails) ? item.emails : [],
-      social_links: Array.isArray(item.social_links) ? item.social_links : [],
-      tags: Array.isArray(item.tags) ? item.tags : [],
-    }));
+
+  return allItems;
 }
 
 export async function directusCreateLead(
@@ -635,7 +699,7 @@ export async function directusCreateLead(
   userToken: string,
   leadData: Omit<LeadRecord, 'id' | 'owner_id' | 'date_created' | 'date_updated'>
 ): Promise<LeadRecord> {
-  return directusRequest<LeadRecord>('/items/leads', {
+  const created = await directusWriteLeadWithFallback<LeadRecord>('/items/leads', {
     method: 'POST',
     ...getServiceAuth(userToken),
     body: {
@@ -643,6 +707,7 @@ export async function directusCreateLead(
       owner_id: ownerId,
     },
   });
+  return normalizeLeadRecord(created);
 }
 
 export async function directusUpdateLead(
@@ -752,12 +817,7 @@ export async function directusBulkUpdateLeads(
         body,
       }
     );
-    updated.push({
-      ...saved,
-      emails: Array.isArray(saved.emails) ? saved.emails : [],
-      social_links: Array.isArray(saved.social_links) ? saved.social_links : [],
-      tags: Array.isArray(saved.tags) ? saved.tags : [],
-    });
+    updated.push(normalizeLeadRecord(saved));
   }
 
   return updated;
@@ -820,12 +880,7 @@ export async function directusDeduplicateLeads(
     ...auth,
   });
   const ownerLeads = Array.isArray(rows)
-    ? rows.map((item) => ({
-        ...item,
-        emails: Array.isArray(item.emails) ? item.emails : [],
-        social_links: Array.isArray(item.social_links) ? item.social_links : [],
-        tags: Array.isArray(item.tags) ? item.tags : [],
-      }))
+    ? rows.map((item) => normalizeLeadRecord(item))
     : [];
 
   const clusters = findDuplicateLeadClusters(ownerLeads);
@@ -844,7 +899,7 @@ export async function directusDeduplicateLeads(
       working = { ...working, ...merged };
     }
 
-    await directusRequest(`/items/leads/${encodeURIComponent(primary.id)}`, {
+    await directusWriteLeadWithFallback(`/items/leads/${encodeURIComponent(primary.id)}`, {
       method: 'PATCH',
       ...auth,
       body: {
@@ -865,6 +920,8 @@ export async function directusDeduplicateLeads(
         keyword: working.keyword,
         website_page_title: working.website_page_title,
         website_description: working.website_description,
+        contact_page_url: working.contact_page_url || '',
+        has_contact_form: Boolean(working.has_contact_form),
         emails: working.emails,
         primary_email: working.primary_email,
         social_links: working.social_links,
@@ -1237,12 +1294,7 @@ export async function directusIngestExtensionBatch(params: {
     if (Array.isArray(existingRows)) {
       for (const row of existingRows) {
         if (!row || typeof row !== 'object') continue;
-        const normalizedRow: LeadRecord = {
-          ...row,
-          emails: Array.isArray(row.emails) ? row.emails : [],
-          social_links: Array.isArray(row.social_links) ? row.social_links : [],
-          tags: Array.isArray(row.tags) ? row.tags : [],
-        };
+        const normalizedRow = normalizeLeadRecord(row);
         for (const k of getLeadDedupeKeys(normalizedRow)) {
           if (!existingKeyIndex.has(k)) {
             existingKeyIndex.set(k, normalizedRow);
@@ -1256,7 +1308,7 @@ export async function directusIngestExtensionBatch(params: {
 
   for (const lead of params.leads) {
     const hasEnrichment = Boolean(
-      lead.primary_email || lead.social_links.length > 0
+      lead.primary_email || lead.social_links.length > 0 || lead.contact_page_url
     );
 
     const incomingKeys = getLeadDedupeKeys(lead);
@@ -1316,12 +1368,15 @@ export async function directusIngestExtensionBatch(params: {
         preserveCampaignId: true,
         mergeCrmFields: false,
       });
-      await directusRequest(`/items/leads/${encodeURIComponent(existingLead.id)}`, {
-        method: 'PATCH',
-        useAdmin: true,
-        body: mergedPatch,
-      });
-      const updatedInMem: LeadRecord = { ...existingLead, ...mergedPatch };
+      await directusWriteLeadWithFallback(
+        `/items/leads/${encodeURIComponent(existingLead.id)}`,
+        {
+          method: 'PATCH',
+          useAdmin: true,
+          body: mergedPatch as Record<string, unknown>,
+        }
+      );
+      const updatedInMem: LeadRecord = normalizeLeadRecord({ ...existingLead, ...mergedPatch });
       for (const k of getLeadDedupeKeys(updatedInMem)) {
         existingKeyIndex.set(k, updatedInMem);
       }
@@ -1331,7 +1386,7 @@ export async function directusIngestExtensionBatch(params: {
         quotaSkippedCount += 1;
         continue;
       }
-      const created = await directusRequest<LeadRecord>('/items/leads', {
+      const created = await directusWriteLeadWithFallback<LeadRecord>('/items/leads', {
         method: 'POST',
         useAdmin: true,
         body: {
@@ -1344,12 +1399,7 @@ export async function directusIngestExtensionBatch(params: {
         },
       });
       if (created && created.id) {
-        const createdNorm: LeadRecord = {
-          ...created,
-          emails: Array.isArray(created.emails) ? created.emails : [],
-          social_links: Array.isArray(created.social_links) ? created.social_links : [],
-          tags: Array.isArray(created.tags) ? created.tags : [],
-        };
+        const createdNorm = normalizeLeadRecord(created);
         for (const k of getLeadDedupeKeys(createdNorm)) {
           existingKeyIndex.set(k, createdNorm);
         }

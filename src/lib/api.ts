@@ -309,7 +309,7 @@ export async function downloadServerLeadsCsv(params: {
 }): Promise<{
   exportedCount: number;
   totalRequested: number;
-  exportLimit: number;
+  exportLimit: number | null;
   truncated: boolean;
   planLabel: string;
 }> {
@@ -338,7 +338,8 @@ export async function downloadServerLeadsCsv(params: {
 
   const exportedCount = Number(res.headers.get('X-Export-Row-Count') || '0');
   const totalRequested = Number(res.headers.get('X-Export-Total-Requested') || '0');
-  const exportLimit = Number(res.headers.get('X-Export-Limit') || '0');
+  const rawLimit = res.headers.get('X-Export-Limit');
+  const exportLimit = rawLimit && rawLimit !== 'unlimited' ? Number(rawLimit) : null;
   const truncated = res.headers.get('X-Export-Truncated') === '1';
   const planLabel = res.headers.get('X-Plan-Label') || 'Free';
 

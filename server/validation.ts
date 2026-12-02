@@ -240,6 +240,13 @@ export function sanitizeLeadInput(
       cachedEnrichment?.metaDescription,
     1000
   );
+  const contact_page_url = sanitizeSafeUrl(
+    input.contact_page_url ?? input.contactPageUrl ?? cachedEnrichment?.contactPageUrl,
+    1000
+  );
+  const has_contact_form = Boolean(
+    input.has_contact_form ?? input.hasContactForm ?? cachedEnrichment?.hasContactForm
+  );
   const website_error = sanitizeString(
     input.website_error ?? cachedEnrichment?.error,
     240
@@ -256,7 +263,8 @@ export function sanitizeLeadInput(
     primary_email ||
       socials.social_links.length > 0 ||
       website_page_title ||
-      website_description
+      website_description ||
+      contact_page_url
   );
 
   let website_status: WebsiteScrapeStatus = 'pending';
@@ -301,6 +309,8 @@ export function sanitizeLeadInput(
     keyword: sanitizeString(input.keyword, 200),
     website_page_title,
     website_description,
+    contact_page_url,
+    has_contact_form,
     emails,
     primary_email,
     ...socials,

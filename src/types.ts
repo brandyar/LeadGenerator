@@ -54,6 +54,8 @@ export interface LeadRecord {
   // Website homepage enrichment fields from popup.js
   website_page_title: string;
   website_description: string;
+  contact_page_url?: string;
+  has_contact_form?: boolean;
   emails: string[];
   primary_email: string;
   social_links: string[];
@@ -130,6 +132,10 @@ export interface ExtensionSyncLeadInput {
   websitePageTitle?: string;
   website_description?: string;
   websiteDescription?: string;
+  contact_page_url?: string;
+  contactPageUrl?: string;
+  has_contact_form?: boolean;
+  hasContactForm?: boolean;
   emails?: string[] | string;
   publicEmails?: string;
   primary_email?: string;
@@ -155,6 +161,8 @@ export interface WebsiteEnrichmentEntry {
   fetchedAt?: string;
   pageTitle?: string;
   metaDescription?: string;
+  contactPageUrl?: string;
+  hasContactForm?: boolean;
   emails?: string[];
   socialLinks?: string[];
 }
@@ -207,7 +215,7 @@ export interface PlanLimits {
   maxCampaigns: number;
   maxActiveTokens: number;
   maxSavedSegments: number;
-  maxExportRows: number;
+  maxExportRows: number | null;
 }
 
 export interface AccountUsageSummary {

@@ -295,6 +295,8 @@ export function ExtensionSyncView({
             fetchedAt: now,
             pageTitle: 'Osteria del Sole — Traditional Cuisine in Bologna',
             metaDescription: 'Book a table in central Bologna for authentic handmade pasta.',
+            contactPageUrl: 'https://osteriadelsolebologna.it/contatti',
+            hasContactForm: true,
             emails: ['reservations@osteriadelsolebologna.it'],
             socialLinks: [
               'https://instagram.com/osteriadelsolebologna',
@@ -306,6 +308,8 @@ export function ExtensionSyncView({
             fetchedAt: now,
             pageTitle: 'Trattoria Via Emilia Bologna',
             metaDescription: 'Family-owned trattoria in the Quadrilatero district.',
+            contactPageUrl: 'https://trattoriaviaemilia.com/contact',
+            hasContactForm: false,
             emails: ['info@trattoriaviaemilia.com', 'events@trattoriaviaemilia.com'],
             socialLinks: [
               'https://instagram.com/trattoriaviaemilia',

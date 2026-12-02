@@ -3,6 +3,7 @@ import {
   Check,
   Copy,
   ExternalLink,
+  FileText,
   MapPin,
   Plus,
   Tag,
@@ -53,6 +54,7 @@ export function LeadDrawer({ lead, onClose, onSave, onDelete }: LeadDrawerProps)
 
   const mapsHref = safeHref(lead.google_maps_url);
   const websiteHref = safeHref(lead.website);
+  const contactPageHref = safeHref(lead.contact_page_url);
 
   const socialLinks = [
     { name: 'Instagram', url: safeHref(lead.instagram_url) },
@@ -363,6 +365,68 @@ export function LeadDrawer({ lead, onClose, onSave, onDelete }: LeadDrawerProps)
                   <p className="text-red-600">{lead.website_error}</p>
                 )}
               </div>
+            </div>
+          )}
+
+          {/* Contact Page & Contact Form */}
+          {(contactPageHref || (websiteHref && lead.website_status === 'complete')) && (
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-xs font-semibold text-slate-900">
+                  {t('drawer.contactPage')}
+                </h3>
+                {contactPageHref && (
+                  <span
+                    className={`text-[11px] font-medium ${
+                      lead.has_contact_form ? 'text-emerald-700' : 'text-blue-600'
+                    }`}
+                  >
+                    {lead.has_contact_form
+                      ? t('drawer.contactFormDetected')
+                      : t('drawer.contactPageFound')}
+                  </span>
+                )}
+              </div>
+              {contactPageHref ? (
+                <div className="px-3.5 py-2.5 border border-slate-200 rounded-lg bg-white flex items-center justify-between gap-3 text-xs">
+                  <a
+                    href={contactPageHref}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    dir="ltr"
+                    className="font-mono text-[11px] text-blue-600 hover:underline truncate inline-flex items-center gap-1.5 min-w-0"
+                  >
+                    <FileText
+                      className={`w-3.5 h-3.5 shrink-0 ${
+                        lead.has_contact_form ? 'text-emerald-600' : 'text-blue-600'
+                      }`}
+                    />
+                    <span className="truncate">{contactPageHref}</span>
+                    <ExternalLink className="w-3 h-3 shrink-0" />
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => copyValue(contactPageHref)}
+                    title={t('drawer.copyContactPage')}
+                    aria-label={t('drawer.copyContactPage')}
+                    className="text-slate-400 hover:text-slate-900 flex items-center gap-1 text-[11px] shrink-0"
+                  >
+                    {copiedText === contactPageHref ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-emerald-600" />
+                        <span className="text-emerald-600">{t('drawer.copied')}</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>{t('drawer.copy')}</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              ) : (
+                <p className="text-xs text-slate-400">{t('drawer.noContactPage')}</p>
+              )}
             </div>
           )}
 

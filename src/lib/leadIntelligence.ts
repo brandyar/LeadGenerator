@@ -292,6 +292,11 @@ export function mergeLeadDataNonDestructive(
     keyword: pickNonEmpty(existing.keyword, incoming.keyword),
     website_page_title: pickNonEmpty(incoming.website_page_title, existing.website_page_title),
     website_description: pickNonEmpty(incoming.website_description, existing.website_description),
+    contact_page_url:
+      incoming.has_contact_form && incoming.contact_page_url?.trim()
+        ? incoming.contact_page_url
+        : pickNonEmpty(existing.contact_page_url, incoming.contact_page_url),
+    has_contact_form: Boolean(existing.has_contact_form || incoming.has_contact_form),
     emails: mergedEmails,
     primary_email: existing.primary_email || incoming.primary_email || mergedEmails[0] || '',
     social_links: mergedSocials,
@@ -449,6 +454,7 @@ export function matchesSegmentFilters(
       lead.country.toLowerCase().includes(q) ||
       lead.keyword.toLowerCase().includes(q) ||
       lead.website.toLowerCase().includes(q) ||
+      (lead.contact_page_url || '').toLowerCase().includes(q) ||
       (lead.tags || []).some((t) => t.toLowerCase().includes(q));
     if (!hit) return false;
   }

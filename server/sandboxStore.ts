@@ -104,6 +104,8 @@ function seedWorkspaceForUser(userId: string) {
       keyword: 'Dentists in Milan',
       website_page_title: 'Studio Dentistico Brera | Implantologia e Estetica Milano',
       website_description: 'Specialized dental clinic offering invisalign, implants, and preventive care in Brera.',
+      contact_page_url: 'https://studiodentisticobrera.it/contatti',
+      has_contact_form: true,
       emails: ['info@studiodentisticobrera.it', 'appointments@studiodentisticobrera.it'],
       primary_email: 'info@studiodentisticobrera.it',
       social_links: [
@@ -147,6 +149,8 @@ function seedWorkspaceForUser(userId: string) {
       keyword: 'Dental implants Milan',
       website_page_title: 'Clinica Sorriso Milano — Ortodonzia Digitale',
       website_description: 'Full-service cosmetic dentistry clinic located near Porta Nuova.',
+      contact_page_url: 'https://clinicasorrisomilano.com/contact-us',
+      has_contact_form: true,
       emails: ['hello@clinicasorrisomilano.com'],
       primary_email: 'hello@clinicasorrisomilano.com',
       social_links: [
@@ -190,6 +194,8 @@ function seedWorkspaceForUser(userId: string) {
       keyword: 'Dentists in Milan',
       website_page_title: '',
       website_description: '',
+      contact_page_url: '',
+      has_contact_form: false,
       emails: [],
       primary_email: '',
       social_links: [],
@@ -229,6 +235,8 @@ function seedWorkspaceForUser(userId: string) {
       keyword: 'Hair salons in Rome',
       website_page_title: 'Atelier Capelli Roma — Parrucchiere Trastevere',
       website_description: 'Boutique hair salon specializing in balayage and botanical treatments.',
+      contact_page_url: 'https://ateliercapelliroma.it/contatti',
+      has_contact_form: true,
       emails: ['booking@ateliercapelliroma.it', 'press@ateliercapelliroma.it'],
       primary_email: 'booking@ateliercapelliroma.it',
       social_links: [
@@ -272,6 +280,8 @@ function seedWorkspaceForUser(userId: string) {
       keyword: 'Hair salons in Rome',
       website_page_title: 'Salone Prati | Hair & Head Spa Roma',
       website_description: 'Premium scalp care, cutting, and styling in Rome.',
+      contact_page_url: 'https://saloneprati.com/contact',
+      has_contact_form: false,
       emails: ['concierge@saloneprati.com'],
       primary_email: 'concierge@saloneprati.com',
       social_links: [
@@ -478,7 +488,7 @@ export function sandboxCreateLead(
     );
     if (camp) {
       camp.total_leads += 1;
-      if (record.primary_email || record.social_links.length > 0) {
+      if (record.primary_email || record.social_links.length > 0 || record.contact_page_url) {
         camp.enriched_count += 1;
       }
     }

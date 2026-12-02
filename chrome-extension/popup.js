@@ -495,13 +495,18 @@ document.addEventListener("DOMContentLoaded", async () => {
       completed++;
       const emailsFound = enrichment.emails?.length || 0;
       const socialLinksFound = enrichment.socialLinks?.length || 0;
+      const hasContactPage = Boolean(enrichment.contactPageUrl);
       updateEnrichmentProgress({
         stage: fetchedSuccessfully ? t("enrichSiteDone") : t("enrichSiteUnavailable"),
         current: host,
         details: fetchedSuccessfully
           ? emailsFound || socialLinksFound
             ? t("enrichFoundSummary", { emails: emailsFound, socials: socialLinksFound })
-            : t("enrichNoPublicContacts")
+            : hasContactPage
+              ? enrichment.hasContactForm
+                ? t("enrichContactFormFound")
+                : t("enrichContactPageFound")
+              : t("enrichNoPublicContacts")
           : t("enrichCouldNotRead"),
         completed,
         total: websites.length,
@@ -639,15 +644,130 @@ document.addEventListener("DOMContentLoaded", async () => {
     });
   }
 
+  const CONTACT_KEYWORD_REGEX =
+    /contact|contatti|contatto|kontakt|impressum|contacto|contactar|nous-contacter|contactez|get-in-touch|get in touch|reach-us|inquiry|enquiry|message|quote|callback|support|appointment|wpcf7|wpforms|elementor-form|gform|ninja-forms|formidable|تماس|ارتباط|پیام|مشاوره|فرم تماس|پشتیبانی/i;
+
+  const NON_CONTACT_FORM_REGEX =
+    /search|filter|login|log-in|signin|sign-in|register|signup|sign-up|forgot|reset-password|cart|checkout|woocommerce-cart|add-to-cart|newsletter|mailchimp|subscribe|mc4wp/i;
+
+  const EMBEDDED_FORM_HOST_REGEX =
+    /(typeform\.com|tally\.so|jotform\.com|docs\.google\.com\/forms|forms\.gle|hsforms\.net|hubspot\.com\/|cognitoforms\.com|paperform\.co|porsline\.ir|formaloo\.(com|net))/i;
+
+  function detectContactFormInfo(doc) {
+    // 1. Embedded third-party form iframes
+    const iframes = doc.querySelectorAll("iframe[src]");
+    for (const iframe of iframes) {
+      const src = iframe.getAttribute("src") || "";
+      if (EMBEDDED_FORM_HOST_REGEX.test(src)) {
+        return { hasForm: true, anchorId: findContactSectionAnchor(iframe) };
+      }
+    }
+
+    // 2. Native HTML <form> elements
+    const forms = doc.querySelectorAll("form");
+    for (const form of forms) {
+      const role = (form.getAttribute("role") || "").toLowerCase();
+      if (role === "search") continue;
+
+      const meta = [
+        form.id || "",
+        form.className || "",
+        form.getAttribute("name") || "",
+        form.getAttribute("action") || "",
+        form.getAttribute("aria-label") || ""
+      ].join(" ");
+
+      const hasPassword = Boolean(form.querySelector('input[type="password"]'));
+      if (hasPassword) continue;
+
+      const hasSearchInput = Boolean(form.querySelector('input[type="search"]'));
+      const textareas = form.querySelectorAll("textarea");
+      const visibleInputs = [...form.querySelectorAll("input")].filter((el) => {
+        const type = (el.getAttribute("type") || "text").toLowerCase();
+        return ![
+          "hidden",
+          "submit",
+          "button",
+          "reset",
+          "image",
+          "checkbox",
+          "radio",
+          "file",
+          "search",
+          "password"
+        ].includes(type);
+      });
+
+      if (hasSearchInput && textareas.length === 0) continue;
+
+      const hasEmailOrTel = visibleInputs.some((el) => {
+        const type = (el.getAttribute("type") || "").toLowerCase();
+        const hint = `${el.name || ""} ${el.id || ""} ${el.placeholder || ""}`;
+        return (
+          type === "email" ||
+          type === "tel" ||
+          /email|e-mail|mail|phone|tel|mobile|ایمیل|تلفن|موبایل|شماره/i.test(hint)
+        );
+      });
+
+      const submitText = [...form.querySelectorAll('button, input[type="submit"]')]
+        .map((el) => (el.textContent || el.getAttribute("value") || "").trim())
+        .join(" ");
+
+      const looksLikeNonContact =
+        NON_CONTACT_FORM_REGEX.test(meta) && !CONTACT_KEYWORD_REGEX.test(meta);
+      if (looksLikeNonContact && textareas.length === 0) continue;
+
+      const looksLikeCommentOnly =
+        /commentform|comment-form|wp-comment/i.test(meta) && !CONTACT_KEYWORD_REGEX.test(meta);
+      if (looksLikeCommentOnly) continue;
+
+      // Strong signal 1: form has a textarea (message box)
+      if (textareas.length > 0) {
+        return { hasForm: true, anchorId: findContactSectionAnchor(form) };
+      }
+
+      // Strong signal 2: >=2 visible fields + email/tel or contact keyword in form/button
+      if (
+        visibleInputs.length >= 2 &&
+        (hasEmailOrTel ||
+          CONTACT_KEYWORD_REGEX.test(meta) ||
+          CONTACT_KEYWORD_REGEX.test(submitText) ||
+          /send|submit|ارسال|ثبت درخواست/i.test(submitText))
+      ) {
+        return { hasForm: true, anchorId: findContactSectionAnchor(form) };
+      }
+    }
+
+    return { hasForm: false, anchorId: "" };
+  }
+
+  function findContactSectionAnchor(element) {
+    let cur = element;
+    while (cur && cur.nodeType === 1) {
+      const id = (cur.id || "").trim();
+      if (id && /contact|contatti|kontakt|contacto|inquiry|message|form|تماس|ارتباط|فرم/i.test(id)) {
+        return id;
+      }
+      cur = cur.parentElement;
+    }
+    return "";
+  }
+
   function findSameOriginContactPages(doc, baseUrl, expectedHost) {
-    const contactPattern =
-      /(\/(contact|contact-us|contacts|about|about-us|contatti|chi-siamo|kontakt|impressum|contacto|a-propos|nous-contacter|تماس|درباره)([/?#]|$))|\b(contact us|get in touch|about us|contatti|impressum|kontakt)\b/i;
-    const candidates = new Set();
+    const dedicatedContactPathPattern =
+      /(\/(contact|contact-us|contactus|contacts|get-in-touch|reach-us|inquiry|enquiry|contatti|contatto|kontakt|impressum|contacto|contactar|nous-contacter|contactez-nous|تماس|تماس-با-ما|ارتباط-با-ما|ارتباط|فرم-تماس)([/?#]|$))/i;
+    const dedicatedContactTextPattern =
+      /\b(contact|contact us|get in touch|reach us|send a message|contatti|contatto|kontakt|impressum|contacto|nous contacter|contactez-nous)\b|تماس با ما|تماس|ارتباط با ما|فرم تماس/i;
+    const aboutPattern =
+      /(\/(about|about-us|chi-siamo|a-propos|درباره|درباره-ما)([/?#]|$))|\b(about us|chi siamo)\b|درباره ما/i;
+
+    const candidates = new Map();
 
     doc.querySelectorAll("a[href]").forEach((link) => {
       try {
-        const href = link.getAttribute("href") || "";
-        if (!href || href.startsWith("#") || href.startsWith("mailto:") || href.startsWith("tel:")) {
+        const href = (link.getAttribute("href") || "").trim();
+        if (!href || href.startsWith("#") || href.startsWith("mailto:") || href.startsWith("tel:") || href.startsWith("javascript:")) {
           return;
         }
         const resolved = new URL(href, baseUrl);
@@ -661,23 +781,31 @@ document.addEventListener("DOMContentLoaded", async () => {
         if (/\.(pdf|jpg|jpeg|png|gif|svg|webp|zip|mp4|css|js)$/i.test(resolved.pathname)) {
           return;
         }
+
+        const decodedPath = safeDecodeURIComponent(resolved.pathname);
         const linkText = (link.textContent || "").trim();
-        if (contactPattern.test(resolved.pathname) || contactPattern.test(linkText)) {
-          resolved.hash = "";
-          candidates.add(resolved.href);
+        const isContact =
+          dedicatedContactPathPattern.test(decodedPath) ||
+          dedicatedContactTextPattern.test(linkText);
+        const isAbout =
+          !isContact && (aboutPattern.test(decodedPath) || aboutPattern.test(linkText));
+
+        if (!isContact && !isAbout) return;
+
+        resolved.hash = "";
+        const normalizedHref = resolved.href;
+        const existing = candidates.get(normalizedHref);
+        if (!existing || (isContact && !existing.isContact)) {
+          candidates.set(normalizedHref, { url: normalizedHref, isContact });
         }
       } catch {
         // Ignore invalid URLs
       }
     });
 
-    // Prioritize Contact pages before About pages, capped at 2 follow-up fetches
-    return [...candidates]
-      .sort((a, b) => {
-        const aIsContact = /contact|contatti|kontakt|impressum|تماس/i.test(a) ? 0 : 1;
-        const bIsContact = /contact|contatti|kontakt|impressum|تماس/i.test(b) ? 0 : 1;
-        return aIsContact - bIsContact;
-      })
+    // Prioritize dedicated Contact pages before About pages, capped at 2 follow-up fetches
+    return [...candidates.values()]
+      .sort((a, b) => Number(b.isContact) - Number(a.isContact))
       .slice(0, 2);
   }
 
@@ -693,23 +821,55 @@ document.addEventListener("DOMContentLoaded", async () => {
     const socialLinks = new Set();
     extractContactsFromDocument(doc, finalUrl, emails, socialLinks);
 
-    // Follow up to 2 same-origin Contact/About pages if no email was found on the homepage
-    if (emails.size === 0 || socialLinks.size === 0) {
-      const subPages = findSameOriginContactPages(doc, finalUrl, expectedHost);
-      for (const subUrl of subPages) {
-        try {
-          const subRes = await fetchHtmlDocument(subUrl, expectedHost);
-          extractContactsFromDocument(subRes.doc, subRes.finalUrl, emails, socialLinks);
-          if (emails.size > 0 && socialLinks.size > 0) break;
-        } catch {
-          // Best-effort sub-page scan; keep homepage results intact
-        }
+    const homeFormInfo = detectContactFormInfo(doc);
+    const subPages = findSameOriginContactPages(doc, finalUrl, expectedHost);
+    const firstContactCandidate = subPages.find((p) => p.isContact);
+
+    let contactPageUrl = "";
+    let hasContactForm = false;
+
+    for (const candidate of subPages) {
+      const needMoreContacts = emails.size === 0 || socialLinks.size === 0;
+      const shouldInspectForContactPage = candidate.isContact && !hasContactForm;
+      if (!needMoreContacts && !shouldInspectForContactPage) {
+        break;
       }
+
+      try {
+        const subRes = await fetchHtmlDocument(candidate.url, expectedHost);
+        extractContactsFromDocument(subRes.doc, subRes.finalUrl, emails, socialLinks);
+
+        const subFormInfo = detectContactFormInfo(subRes.doc);
+        if (subFormInfo.hasForm && !hasContactForm) {
+          hasContactForm = true;
+          contactPageUrl = subRes.finalUrl.href;
+        } else if (candidate.isContact && !contactPageUrl) {
+          contactPageUrl = subRes.finalUrl.href;
+        }
+      } catch {
+        // Best-effort sub-page scan; keep homepage results intact
+      }
+    }
+
+    // If no sub-page had an actual contact form, check whether the homepage itself has one
+    if (!hasContactForm && homeFormInfo.hasForm) {
+      hasContactForm = true;
+      if (homeFormInfo.anchorId) {
+        const anchorUrl = new URL(finalUrl.href);
+        anchorUrl.hash = homeFormInfo.anchorId;
+        contactPageUrl = anchorUrl.href;
+      } else {
+        contactPageUrl = finalUrl.href;
+      }
+    } else if (!contactPageUrl && firstContactCandidate) {
+      contactPageUrl = firstContactCandidate.url;
     }
 
     return {
       pageTitle: (doc.title || "").trim().slice(0, 250),
       metaDescription: description.trim().slice(0, 1000),
+      contactPageUrl: contactPageUrl.slice(0, 1000),
+      hasContactForm,
       emails: [...emails].slice(0, 10),
       socialLinks: [...socialLinks].slice(0, 10)
     };
@@ -835,8 +995,10 @@ document.addEventListener("DOMContentLoaded", async () => {
   }
 
   function hasPaidCloudPlan() {
-    const plan = String(cloudEntitlements?.plan || "").toLowerCase();
-    return plan === "pro" || plan === "agency";
+    if (!cloudEntitlements) return false;
+    if (cloudEntitlements.limits?.maxExportRows === null) return true;
+    const plan = String(cloudEntitlements.plan || "").trim().toLowerCase();
+    return Boolean(plan && plan !== "free");
   }
 
   function renderQuotaStrip(hasCloudConfig) {
@@ -1265,7 +1427,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     );
 
     const endpoint = `${parsed.baseUrl}/api/extension/sync`;
-    const manifestVersion = chrome.runtime?.getManifest?.()?.version || "1.4.3";
+    const manifestVersion = chrome.runtime?.getManifest?.()?.version || "1.4.4";
     const campaignName =
       (cloudConfig.campaignName || "").trim() ||
       (keywords[0] || "").trim() ||
@@ -1376,6 +1538,13 @@ document.addEventListener("DOMContentLoaded", async () => {
       return;
     }
 
+    const hasCloudConfig = Boolean(
+      latestStore.cloudConfig?.apiBaseUrl && latestStore.cloudConfig?.syncToken
+    );
+    if (hasCloudConfig && !cloudEntitlements) {
+      await refreshCloudEntitlements({ interactive: false });
+    }
+
     const isPaid = hasPaidCloudPlan();
     const usedBefore = Math.max(0, Number(freeCsvExportedTotal || 0));
     const remainingBefore = Math.max(0, FREE_CSV_TOTAL_LIMIT - usedBefore);
@@ -1396,6 +1565,8 @@ document.addEventListener("DOMContentLoaded", async () => {
       "Category",
       "Phone",
       "Website",
+      "Contact Page URL",
+      "Has Contact Form",
       "Primary Email",
       "All Emails",
       "Social Profiles",
@@ -1421,6 +1592,8 @@ document.addEventListener("DOMContentLoaded", async () => {
         lead.category || "",
         lead.phone || "",
         lead.website || "",
+        enriched.contactPageUrl || "",
+        enriched.hasContactForm ? "Yes" : "No",
         emails[0] || "",
         emails.join("; "),
         socials.join("; "),
@@ -1547,9 +1720,12 @@ document.addEventListener("DOMContentLoaded", async () => {
       const enriched = getEnrichmentForLead(lead, websiteEnrichment);
       const emails = enriched.emails || [];
       const socials = enriched.socialLinks || [];
-      if (emails.length > 0 || socials.length > 0) {
+      const safeContactPage = getPublicWebsite(enriched.contactPageUrl);
+      if (emails.length > 0 || socials.length > 0 || safeContactPage) {
         const metaRow = document.createElement("div");
         metaRow.className = "lead-contact-meta";
+        let hasPreviousItem = false;
+
         if (emails.length > 0) {
           const emailLabel = document.createElement("span");
           emailLabel.className = "lead-email";
@@ -1557,9 +1733,10 @@ document.addEventListener("DOMContentLoaded", async () => {
           emailLabel.textContent = emails[0];
           emailLabel.title = emails.join("; ");
           metaRow.appendChild(emailLabel);
+          hasPreviousItem = true;
         }
         if (socials.length > 0) {
-          if (emails.length > 0) {
+          if (hasPreviousItem) {
             const sep = document.createElement("span");
             sep.textContent = "·";
             sep.setAttribute("aria-hidden", "true");
@@ -1573,6 +1750,25 @@ document.addEventListener("DOMContentLoaded", async () => {
               : t("socialCountPlural", { count: socials.length });
           socialLabel.title = socials.join("\n");
           metaRow.appendChild(socialLabel);
+          hasPreviousItem = true;
+        }
+        if (safeContactPage) {
+          if (hasPreviousItem) {
+            const sep = document.createElement("span");
+            sep.textContent = "·";
+            sep.setAttribute("aria-hidden", "true");
+            metaRow.appendChild(sep);
+          }
+          const contactLink = document.createElement("a");
+          contactLink.href = enriched.contactPageUrl;
+          contactLink.target = "_blank";
+          contactLink.rel = "noopener noreferrer";
+          contactLink.className = "lead-socials-count";
+          contactLink.textContent = enriched.hasContactForm
+            ? t("contactFormTag")
+            : t("contactPageTag");
+          contactLink.title = enriched.contactPageUrl;
+          metaRow.appendChild(contactLink);
         }
         nameTd.appendChild(metaRow);
       }

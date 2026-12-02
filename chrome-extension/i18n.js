@@ -134,6 +134,8 @@
       enrichSiteDone: "Website enriched",
       enrichSiteUnavailable: "Website unavailable",
       enrichFoundSummary: "{emails} email(s) · {socials} social(s)",
+      enrichContactFormFound: "Contact form page detected",
+      enrichContactPageFound: "Contact page detected",
       enrichNoPublicContacts: "No public contact details found",
       enrichCouldNotRead: "Could not read this website. Try again later.",
       enrichLoadFailed: "Load failed",
@@ -153,6 +155,8 @@
         "Enter one or more search queries above and click Start Collection.",
       socialCountSingle: "1 social",
       socialCountPlural: "{count} socials",
+      contactFormTag: "Contact form",
+      contactPageTag: "Contact page",
 
       syncToCloud: "Sync to Cloud",
       syncToCloudTitle:
@@ -330,6 +334,8 @@
       enrichSiteDone: "اطلاعات سایت تکمیل شد",
       enrichSiteUnavailable: "وب‌سایت در دسترس نیست",
       enrichFoundSummary: "{emails} ایمیل · {socials} شبکه اجتماعی",
+      enrichContactFormFound: "صفحه فرم تماس شناسایی شد",
+      enrichContactPageFound: "صفحه تماس شناسایی شد",
       enrichNoPublicContacts: "اطلاعات تماس عمومی یافت نشد",
       enrichCouldNotRead:
         "امکان خواندن این وب‌سایت نبود. بعداً دوباره تلاش کنید.",
@@ -350,6 +356,8 @@
         "یک یا چند عبارت جستجو در کادر بالا وارد کنید و روی «شروع جمع‌آوری» کلیک کنید.",
       socialCountSingle: "1 شبکه",
       socialCountPlural: "{count} شبکه",
+      contactFormTag: "فرم تماس",
+      contactPageTag: "صفحه تماس",
 
       syncToCloud: "همگام‌سازی با ابر",
       syncToCloudTitle:
