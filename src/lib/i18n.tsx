@@ -17,7 +17,7 @@ const STORAGE_KEY = 'maplead_lang';
 const MESSAGES = {
   en: {
     // App & Navigation
-    'app.brand': 'MapLead Cloud',
+    'app.brand': 'MegaLead Cloud',
     'app.workspace': 'Workspace',
     'app.refresh': 'Refresh',
     'app.restoring': 'Restoring workspace...',
@@ -363,7 +363,7 @@ const MESSAGES = {
   },
   fa: {
     // App & Navigation
-    'app.brand': 'MapLead Cloud',
+    'app.brand': 'MegaLead Cloud',
     'app.workspace': 'فضای کاری',
     'app.refresh': 'بروزرسانی',
     'app.restoring': 'در حال بازیابی فضای کاری...',

@@ -5,11 +5,11 @@
 (function () {
   const MESSAGES = {
     en: {
-      docTitle: "MapLead — Local Business Organizer",
+      docTitle: "MegaLead — Local Business Organizer",
       langToggleTitle: "Switch language (EN / فارسی)",
       themeToLight: "Switch to light mode",
       themeToDark: "Switch to dark mode",
-      cloudSettingsTitle: "Configure MapLead Cloud connection",
+      cloudSettingsTitle: "Configure MegaLead Cloud connection",
       cloudShort: "Cloud",
       cloudOn: "Cloud On",
 
@@ -36,13 +36,13 @@
       quotaUpgrade: "Upgrade",
       quotaWorkspace: "Workspace",
 
-      errNotConnected: "Not connected to MapLead Cloud.",
+      errNotConnected: "Not connected to MegaLead Cloud.",
       errPermRequiredShort: "Permission required",
-      errPermRequiredCloud: "Permission required to reach MapLead Cloud.",
+      errPermRequiredCloud: "Permission required to reach MegaLead Cloud.",
       errTokenExpired: "Token expired — reconnect",
       errAccessDenied: "Access denied",
       errCloudUnreachable: "Cloud unreachable",
-      errCouldNotReachCloud: "Could not reach MapLead Cloud server.",
+      errCouldNotReachCloud: "Could not reach MegaLead Cloud server.",
 
       cloudAccountHeading: "Cloud Account",
       cloudConnectedFallback: "Connected to Cloud",
@@ -51,7 +51,7 @@
       cloudSwitchAccount: "Switch Account",
       cloudDone: "Done",
       cloudSignInHint:
-        "Sign in on the MapLead Cloud website to automatically connect this browser extension to your workspace.",
+        "Sign in on the MegaLead Cloud website to automatically connect this browser extension to your workspace.",
       cloudSignInWebsite: "Sign In on Website",
       cloudOpeningWebsite: "Opening website…",
       cloudClose: "Close",
@@ -61,7 +61,7 @@
       cloudConnectWithToken: "Connect with Token",
       cloudConnectedAs: "Connected as {email}.",
       cloudYourAccount: "your account",
-      cloudEnterUrlFirst: "Enter your MapLead Cloud URL first.",
+      cloudEnterUrlFirst: "Enter your MegaLead Cloud URL first.",
       cloudEnterUrlBelow:
         "Enter your Cloud Website URL below, then click Sign In on Website.",
       cloudDomainPermDenied:
@@ -71,7 +71,7 @@
       cloudBgUnreachable: "Could not reach extension background.",
       cloudOpenFailed: "Could not open website for sign-in.",
       cloudSwitchedTab:
-        "Switched to your MapLead Cloud tab — connecting automatically…",
+        "Switched to your MegaLead Cloud tab — connecting automatically…",
       cloudWebsiteOpened:
         "Website opened. Sign in there to connect automatically.",
       cloudDisconnected:
@@ -94,11 +94,11 @@
       stop: "Stop",
       errEnterQuery: "Enter at least one search query above first.",
       errSignInToStart:
-        "Sign in to MapLead Cloud to start collecting business listings.",
+        "Sign in to MegaLead Cloud to start collecting business listings.",
       errVerifyAccount:
-        "Could not verify your MapLead Cloud account. Please reconnect.",
+        "Could not verify your MegaLead Cloud account. Please reconnect.",
       errMonthlyLimit:
-        "Monthly lead limit reached. Open MapLead Cloud to upgrade your plan.",
+        "Monthly lead limit reached. Open MegaLead Cloud to upgrade your plan.",
 
       activeQuery: "Active query",
       discovered: "Discovered",
@@ -115,7 +115,7 @@
       enrichAllDone: "All enriched",
       enrichWorking: "Working…",
       enrichConnectRequired:
-        "Connect MapLead Cloud to enrich official business websites.",
+        "Connect MegaLead Cloud to enrich official business websites.",
       enrichPreparing: "Preparing websites",
       enrichWaitingStart: "Waiting to start",
       enrichNoSitesYet: "No sites checked yet",
@@ -160,7 +160,7 @@
 
       syncToCloud: "Sync to Cloud",
       syncToCloudTitle:
-        "Sync saved listings and website contact details to your MapLead Cloud workspace",
+        "Sync saved listings and website contact details to your MegaLead Cloud workspace",
       syncCountToCloud: "Sync {count} to Cloud",
       connectAndSync: "Connect & Sync to Cloud",
       syncing: "Syncing…",
@@ -168,14 +168,14 @@
       syncNoListings: "No saved listings yet to sync.",
       syncPermRequired:
         "Permission required to send listings to your Cloud workspace.",
-      syncUploadingSingle: "Uploading 1 listing to MapLead Cloud…",
-      syncUploadingPlural: "Uploading {count} listings to MapLead Cloud…",
+      syncUploadingSingle: "Uploading 1 listing to MegaLead Cloud…",
+      syncUploadingPlural: "Uploading {count} listings to MegaLead Cloud…",
       syncFailedHttp: "Cloud sync failed (HTTP {status})",
       syncResultQuota:
         "Synced {inserted} new · {updated} updated · {skipped} skipped (monthly plan limit reached).",
       syncResultSuccess:
         "Synced {received} listings · {inserted} new · {updated} updated. Open Cloud to score & export.",
-      syncCouldNotReach: "Could not reach MapLead Cloud.",
+      syncCouldNotReach: "Could not reach MegaLead Cloud.",
 
       exportCsvFree: "Export CSV",
       exportCsvTitle:
@@ -186,13 +186,13 @@
       exportDoneUnlimitedSingle: "Exported 1 listing to CSV.",
       exportDoneUnlimitedPlural: "Exported {count} listings to CSV.",
       exportTruncatedFree:
-        "Exported {exported} of {total} listings (300 free CSV limit reached). Upgrade in MapLead Cloud for unlimited exports.",
+        "Exported {exported} of {total} listings (300 free CSV limit reached). Upgrade in MegaLead Cloud for unlimited exports.",
       exportFreeLimitReached:
-        "Free CSV export limit reached (300/300). Sign in & upgrade in MapLead Cloud to export more.",
+        "Free CSV export limit reached (300/300). Sign in & upgrade in MegaLead Cloud to export more.",
 
       openCloud: "Open Cloud",
       openCloudTitle:
-        "Open MapLead Cloud workspace to filter, score, and export leads",
+        "Open MegaLead Cloud workspace to filter, score, and export leads",
       dedupe: "Dedupe",
       dedupeTitle: "Remove duplicate listings based on Phone, URL, or Name",
       dedupeEmpty: "No listings available to deduplicate.",
@@ -208,11 +208,11 @@
       clearDone: "All saved listings cleared."
     },
     fa: {
-      docTitle: "MapLead — دستیار جمع‌آوری کسب‌وکارهای محلی",
+      docTitle: "MegaLead — دستیار جمع‌آوری کسب‌وکارهای محلی",
       langToggleTitle: "تغییر زبان (فارسی / EN)",
       themeToLight: "تغییر به حالت روشن",
       themeToDark: "تغییر به حالت تاریک",
-      cloudSettingsTitle: "تنظیمات اتصال به فضای ابری MapLead",
+      cloudSettingsTitle: "تنظیمات اتصال به فضای ابری MegaLead",
       cloudShort: "ابر",
       cloudOn: "متصل",
 
@@ -239,13 +239,13 @@
       quotaUpgrade: "ارتقا",
       quotaWorkspace: "پنل",
 
-      errNotConnected: "به حساب ابری MapLead متصل نیستید.",
+      errNotConnected: "به حساب ابری MegaLead متصل نیستید.",
       errPermRequiredShort: "نیاز به دسترسی",
-      errPermRequiredCloud: "برای ارتباط با سرور MapLead Cloud مجوز لازم است.",
+      errPermRequiredCloud: "برای ارتباط با سرور MegaLead Cloud مجوز لازم است.",
       errTokenExpired: "توکن منقضی شده — دوباره وصل شوید",
       errAccessDenied: "دسترسی مجاز نیست",
       errCloudUnreachable: "سرور در دسترس نیست",
-      errCouldNotReachCloud: "امکان ارتباط با سرور MapLead Cloud وجود نداشت.",
+      errCouldNotReachCloud: "امکان ارتباط با سرور MegaLead Cloud وجود نداشت.",
 
       cloudAccountHeading: "حساب ابری",
       cloudConnectedFallback: "متصل به فضای ابری",
@@ -254,7 +254,7 @@
       cloudSwitchAccount: "تغییر حساب",
       cloudDone: "بستن",
       cloudSignInHint:
-        "در وب‌سایت MapLead Cloud وارد شوید تا این افزونه به‌صورت خودکار به پنل شما متصل شود.",
+        "در وب‌سایت MegaLead Cloud وارد شوید تا این افزونه به‌صورت خودکار به پنل شما متصل شود.",
       cloudSignInWebsite: "ورود در وب‌سایت",
       cloudOpeningWebsite: "در حال باز کردن وب‌سایت…",
       cloudClose: "بستن",
@@ -264,7 +264,7 @@
       cloudConnectWithToken: "اتصال با توکن",
       cloudConnectedAs: "با حساب {email} متصل شدید.",
       cloudYourAccount: "حساب شما",
-      cloudEnterUrlFirst: "ابتدا نشانی وب‌سایت MapLead Cloud را وارد کنید.",
+      cloudEnterUrlFirst: "ابتدا نشانی وب‌سایت MegaLead Cloud را وارد کنید.",
       cloudEnterUrlBelow:
         "ابتدا نشانی وب‌سایت پنل را پایین وارد کرده و سپس روی «ورود در وب‌سایت» کلیک کنید.",
       cloudDomainPermDenied: "مجوز دسترسی به دامنه وب‌سایت پنل تایید نشد.",
@@ -273,7 +273,7 @@
       cloudBgUnreachable: "ارتباط با سرویس پس‌زمینه افزونه برقرار نشد.",
       cloudOpenFailed: "امکان باز کردن وب‌سایت برای ورود وجود نداشت.",
       cloudSwitchedTab:
-        "به تب MapLead Cloud منتقل شدید — در حال اتصال خودکار…",
+        "به تب MegaLead Cloud منتقل شدید — در حال اتصال خودکار…",
       cloudWebsiteOpened: "وب‌سایت باز شد. برای اتصال خودکار در آنجا وارد شوید.",
       cloudDisconnected:
         "اتصال قطع شد. برای اتصال حساب دیگر روی «ورود در وب‌سایت» کلیک کنید.",
@@ -294,11 +294,11 @@
       stop: "توقف",
       errEnterQuery: "ابتدا حداقل یک عبارت جستجو در کادر بالا وارد کنید.",
       errSignInToStart:
-        "برای شروع جمع‌آوری کسب‌وکارها وارد حساب MapLead Cloud شوید.",
+        "برای شروع جمع‌آوری کسب‌وکارها وارد حساب MegaLead Cloud شوید.",
       errVerifyAccount:
-        "احراز هویت حساب MapLead Cloud انجام نشد. لطفاً دوباره متصل شوید.",
+        "احراز هویت حساب MegaLead Cloud انجام نشد. لطفاً دوباره متصل شوید.",
       errMonthlyLimit:
-        "سقف ماهانه لیدهای پلن شما پر شده است. برای ارتقا وارد پنل MapLead Cloud شوید.",
+        "سقف ماهانه لیدهای پلن شما پر شده است. برای ارتقا وارد پنل MegaLead Cloud شوید.",
 
       activeQuery: "جستجوی فعال",
       discovered: "یافت‌شده",
@@ -315,7 +315,7 @@
       enrichAllDone: "همه تکمیل شدند",
       enrichWorking: "در حال بررسی…",
       enrichConnectRequired:
-        "برای تکمیل اطلاعات از وب‌سایت رسمی کسب‌وکارها ابتدا به MapLead Cloud متصل شوید.",
+        "برای تکمیل اطلاعات از وب‌سایت رسمی کسب‌وکارها ابتدا به MegaLead Cloud متصل شوید.",
       enrichPreparing: "آماده‌سازی وب‌سایت‌ها",
       enrichWaitingStart: "در انتظار شروع",
       enrichNoSitesYet: "هنوز سایتی بررسی نشده است",
@@ -361,7 +361,7 @@
 
       syncToCloud: "همگام‌سازی با ابر",
       syncToCloudTitle:
-        "همگام‌سازی کسب‌وکارهای ذخیره‌شده و اطلاعات وب‌سایت‌ها با پنل MapLead Cloud",
+        "همگام‌سازی کسب‌وکارهای ذخیره‌شده و اطلاعات وب‌سایت‌ها با پنل MegaLead Cloud",
       syncCountToCloud: "ارسال {count} مورد به پنل",
       connectAndSync: "اتصال و همگام‌سازی با ابر",
       syncing: "در حال همگام‌سازی…",
@@ -369,14 +369,14 @@
       syncNoListings: "هنوز کسب‌وکاری برای همگام‌سازی وجود ندارد.",
       syncPermRequired:
         "برای ارسال اطلاعات به پنل ابری مجوز دسترسی لازم است.",
-      syncUploadingSingle: "در حال ارسال 1 کسب‌وکار به MapLead Cloud…",
-      syncUploadingPlural: "در حال ارسال {count} کسب‌وکار به MapLead Cloud…",
+      syncUploadingSingle: "در حال ارسال 1 کسب‌وکار به MegaLead Cloud…",
+      syncUploadingPlural: "در حال ارسال {count} کسب‌وکار به MegaLead Cloud…",
       syncFailedHttp: "همگام‌سازی با خطا مواجه شد (کد {status})",
       syncResultQuota:
         "{inserted} مورد جدید · {updated} به‌روزرسانی · {skipped} مورد به‌دلیل سقف ماهانه پلن رد شد.",
       syncResultSuccess:
         "{received} کسب‌وکار همگام‌سازی شد ({inserted} جدید، {updated} به‌روزرسانی). برای امتیازدهی و خروجی، پنل ابری را باز کنید.",
-      syncCouldNotReach: "امکان ارتباط با MapLead Cloud وجود نداشت.",
+      syncCouldNotReach: "امکان ارتباط با MegaLead Cloud وجود نداشت.",
 
       exportCsvFree: "خروجی CSV رایگان",
       exportCsvTitle:
@@ -389,11 +389,11 @@
       exportTruncatedFree:
         "{exported} از {total} کسب‌وکار خروجی گرفته شد (سقف 300 خروجی رایگان CSV پر شد). برای خروجی بیشتر پلن خود را در پنل ابری ارتقا دهید.",
       exportFreeLimitReached:
-        "سقف کل خروجی رایگان CSV پر شده است (300 از 300). برای خروجی بیشتر وارد پنل MapLead Cloud شوید و اشتراک تهیه کنید.",
+        "سقف کل خروجی رایگان CSV پر شده است (300 از 300). برای خروجی بیشتر وارد پنل MegaLead Cloud شوید و اشتراک تهیه کنید.",
 
       openCloud: "باز کردن پنل",
       openCloudTitle:
-        "باز کردن پنل MapLead Cloud برای فیلتر، امتیازدهی و خروجی گرفتن از لیدها",
+        "باز کردن پنل MegaLead Cloud برای فیلتر، امتیازدهی و خروجی گرفتن از لیدها",
       dedupe: "حذف تکراری",
       dedupeTitle: "حذف کسب‌وکارهای تکراری بر اساس تلفن، لینک یا نام",
       dedupeEmpty: "موردی برای حذف تکراری وجود ندارد.",

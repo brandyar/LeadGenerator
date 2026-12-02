@@ -95,7 +95,7 @@ export async function downloadChromeExtension(): Promise<void> {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = 'maplead-chrome-extension.zip';
+  a.download = 'megalead-chrome-extension.zip';
   document.body.appendChild(a);
   a.click();
   a.remove();
@@ -346,7 +346,7 @@ export async function downloadServerLeadsCsv(params: {
   const blob = await res.blob();
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
-  const prefix = params.filenamePrefix || 'maplead-cloud-export';
+  const prefix = params.filenamePrefix || 'megalead-cloud-export';
   a.href = url;
   a.download = `${prefix}-${new Date().toISOString().slice(0, 10)}.csv`;
   document.body.appendChild(a);

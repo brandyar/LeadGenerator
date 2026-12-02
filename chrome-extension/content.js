@@ -78,19 +78,75 @@
     );
   }
 
+  function getCardLinks(feed) {
+    if (!feed) return [];
+    return Array.from(
+      feed.querySelectorAll('a.hfpxzc, div.Nv2PK a[href*="/maps/place/"]')
+    );
+  }
+
+  function getDetailBusinessTitle() {
+    const detailH1 = document.querySelector("h1.DUwDvf, div.TIHn2 h1, div.lMbq3e h1");
+    if (!detailH1 || !detailH1.innerText) return "";
+    const text = detailH1.innerText.trim();
+    const isSystem =
+      /^(results\b|نتایج\b)/i.test(text) ||
+      text.toLowerCase().includes("results for") ||
+      text.includes("نتایج برای");
+    return isSystem ? "" : text;
+  }
+
+  async function waitForInitialFeedReady(runId) {
+    let feed = null;
+    let attempts = 0;
+
+    // 1. Wait until the results feed mounts AND at least one place card exists
+    while (attempts < 35) {
+      if (await checkPausedOrStopped(runId)) return null;
+      feed = getFeedElement();
+      if (feed && getCardLinks(feed).length > 0) {
+        break;
+      }
+      await sleep(700);
+      attempts++;
+    }
+
+    if (!feed || getCardLinks(feed).length === 0) {
+      return feed;
+    }
+
+    // 2. Wait for the initial batch of cards to settle & hydrate click handlers
+    let prevCount = getCardLinks(feed).length;
+    let stableTicks = 0;
+    for (let i = 0; i < 8; i++) {
+      if (await checkPausedOrStopped(runId)) return null;
+      await sleep(500);
+      feed = getFeedElement();
+      if (!feed) return null;
+      const currentCount = getCardLinks(feed).length;
+      if (currentCount >= prevCount && currentCount === prevCount && currentCount > 0) {
+        stableTicks++;
+        if (stableTicks >= 2) break;
+      } else {
+        prevCount = currentCount;
+        stableTicks = 0;
+      }
+    }
+
+    // 3. Final hydration pause + ensure feed starts cleanly at the very top (card #1)
+    if (await checkPausedOrStopped(runId)) return null;
+    feed = getFeedElement();
+    if (feed) {
+      feed.scrollTop = 0;
+    }
+    await sleep(1800);
+    return getFeedElement();
+  }
+
   async function startScraperFlow(runId) {
     console.log("[Extractor] شروع پردازش برای:", activeKeyword);
 
-    let feed = null;
-    let attempts = 0;
-    while (!feed && attempts < 30) {
-      if (await checkPausedOrStopped(runId)) return;
-      feed = getFeedElement();
-      if (!feed) {
-        await sleep(1000);
-        attempts++;
-      }
-    }
+    let feed = await waitForInitialFeedReady(runId);
 
     if (!feed) {
       console.warn("[Extractor] فید نتایج پیدا نشد.");
@@ -101,6 +157,8 @@
     }
 
     const processedUrls = new Set();
+    const clickRetryCount = new Map();
+    const discoveredUrls = new Set();
     let consecutiveFails = 0;
 
     while (consecutiveFails < 6) {
@@ -109,9 +167,21 @@
       feed = getFeedElement();
       if (!feed) break;
 
-      const cardLinks = Array.from(
-        feed.querySelectorAll('a.hfpxzc, div.Nv2PK a[href*="/maps/place/"]')
-      );
+      const cardLinks = getCardLinks(feed);
+      for (const link of cardLinks) {
+        const clean = (link.getAttribute("href") || "").split("?")[0];
+        if (clean) discoveredUrls.add(clean);
+      }
+
+      if (discoveredUrls.size > 0) {
+        chrome.storage.local.get("stats").then(({ stats = { totalFound: 0, totalProcessed: 0 } }) => {
+          if (discoveredUrls.size > (stats.totalFound || 0)) {
+            chrome.storage.local.set({
+              stats: { ...stats, totalFound: discoveredUrls.size }
+            }).catch(() => {});
+          }
+        }).catch(() => {});
+      }
 
       let targetCard = null;
       let targetHref = "";
@@ -141,7 +211,6 @@
       }
 
       consecutiveFails = 0;
-      processedUrls.add(targetHref);
 
       // گرفتن مستقیم نام بیزینس از روی کارت
       let cardName = targetCard.getAttribute("aria-label") || "";
@@ -154,29 +223,62 @@
       // رد کردن موارد تکراری بر اساس URL یا نام
       const isDup = await isLeadDuplicate(targetHref, cardName);
       if (isDup) {
+        processedUrls.add(targetHref);
         console.log("[Extractor] رد کردن بیزینس تکراری:", cardName || targetHref);
         continue;
       }
 
-      if (await checkPausedOrStopped(runId)) return;
-      targetCard.scrollIntoView({ behavior: "smooth", block: "center" });
-      await sleep(500);
+      const prevTitle = getDetailBusinessTitle();
+      const prevUrl = window.location.href;
 
-      if (await checkPausedOrStopped(runId)) return;
-      targetCard.click();
+      let loaded = false;
+      for (let clickAttempt = 0; clickAttempt < 2 && !loaded; clickAttempt++) {
+        if (await checkPausedOrStopped(runId)) return;
 
-      const loaded = await waitForDetailPanel(runId);
+        // Re-locate card on retry in case Maps re-rendered the feed DOM
+        let clickable = targetCard;
+        if (clickAttempt > 0 || !document.contains(clickable)) {
+          const freshFeed = getFeedElement();
+          const freshLinks = getCardLinks(freshFeed);
+          const match = freshLinks.find(
+            (l) => (l.getAttribute("href") || "").split("?")[0] === targetHref
+          );
+          if (match) clickable = match;
+        }
+
+        if (!clickable) break;
+
+        clickable.scrollIntoView({ behavior: "smooth", block: "center" });
+        await sleep(clickAttempt === 0 ? 600 : 900);
+
+        if (await checkPausedOrStopped(runId)) return;
+        clickable.click();
+
+        loaded = await waitForDetailPanel(runId, cardName, targetHref, prevTitle, prevUrl);
+      }
+
       if (loaded) {
-        await sleep(1200);
+        processedUrls.add(targetHref);
+        await sleep(1100);
         if (await checkPausedOrStopped(runId)) return;
         const leadData = extractBusinessDetails(targetHref, cardName);
         if (leadData && leadData.name) {
           await saveLead(leadData);
           console.log("[Extractor] ذخیره شد:", leadData.name);
         }
+      } else {
+        const tries = (clickRetryCount.get(targetHref) || 0) + 1;
+        clickRetryCount.set(targetHref, tries);
+        if (tries >= 2) {
+          processedUrls.add(targetHref);
+          console.warn("[Extractor] پنل جزئیات باز نشد، رد شد:", cardName || targetHref);
+        } else {
+          // Give the page a moment before retrying this card
+          await sleep(1500);
+        }
       }
 
-      await sleep(1000 + Math.random() * 600);
+      await sleep(900 + Math.random() * 500);
     }
 
     if (await checkPausedOrStopped(runId)) return;
@@ -185,18 +287,44 @@
       .catch((error) => console.error("[Extractor] Could not report keyword completion:", error));
   }
 
-  async function waitForDetailPanel(runId) {
+  async function waitForDetailPanel(runId, expectedName = "", expectedHref = "", prevTitle = "", prevUrl = "") {
+    const normalizedExpected = expectedName.trim().toLowerCase();
+    const expectedSlug = expectedHref ? expectedHref.split("/maps/place/")[1]?.split("/")[0] || "" : "";
     let retries = 0;
-    while (retries < 15) {
+
+    while (retries < 20) {
       if (await checkPausedOrStopped(runId)) return false;
-      const h1 = document.querySelector("h1.DUwDvf, div.TIHn2 h1, div.lMbq3e h1");
+
+      const currentTitle = getDetailBusinessTitle();
+      const currentUrl = window.location.href;
       const actionBtn = document.querySelector(
-        'button[data-value="Directions"], button[aria-label*="Directions"], button[data-item-id="address"]'
+        'button[data-value="Directions"], button[aria-label*="Directions"], button[aria-label*="مسیریابی"], button[data-item-id="address"], button[data-item-id^="phone:"]'
       );
-      if ((h1 && h1.innerText.trim()) || actionBtn) {
+
+      const urlChanged = prevUrl && currentUrl !== prevUrl && currentUrl.includes("/place/");
+      const titleChanged = Boolean(currentTitle) && currentTitle !== prevTitle;
+      const titleMatchesExpected =
+        Boolean(normalizedExpected) &&
+        Boolean(currentTitle) &&
+        (currentTitle.toLowerCase().includes(normalizedExpected.slice(0, 12)) ||
+          normalizedExpected.includes(currentTitle.toLowerCase().slice(0, 12)));
+      const urlMatchesExpected =
+        Boolean(expectedSlug) && currentUrl.includes(expectedSlug);
+
+      const panelReady = Boolean(currentTitle) && Boolean(actionBtn);
+      const transitioned =
+        !prevTitle || urlChanged || titleChanged || titleMatchesExpected || urlMatchesExpected;
+
+      if (panelReady && transitioned) {
         return true;
       }
-      await sleep(400);
+
+      // If there's no action button yet after several checks, accept a clearly matched new H1
+      if (retries >= 10 && currentTitle && (titleChanged || titleMatchesExpected || urlMatchesExpected)) {
+        return true;
+      }
+
+      await sleep(350);
       retries++;
     }
     return false;

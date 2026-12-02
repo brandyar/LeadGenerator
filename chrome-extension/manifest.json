@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "MapLead — Local Business Organizer & CRM Sync",
-  "version": "1.4.4",
-  "description": "Organize public local business listings, enrich their official websites for public contact details, and sync directly to your MapLead Cloud workspace.",
+  "name": "MegaLead — Google Maps Lead Finder & CRM Sync",
+  "version": "1.4.6",
+  "description": "Extract public local business leads from Google Maps, enrich official websites for emails, socials & contact forms, and sync directly to MegaLead Cloud.",
   "permissions": [
     "storage",
     "tabs",

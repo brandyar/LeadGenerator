@@ -474,7 +474,7 @@ export function LeadsView({
     try {
       await onExportLeads(
         filteredLeads.map((l) => l.id),
-        'maplead-cloud-export'
+        'megalead-cloud-export'
       );
     } finally {
       setExportingCsv(false);
@@ -486,7 +486,7 @@ export function LeadsView({
     if (chosenIds.length === 0 || exportingCsv) return;
     setExportingCsv(true);
     try {
-      await onExportLeads(chosenIds, 'maplead-selected');
+      await onExportLeads(chosenIds, 'megalead-selected');
     } finally {
       setExportingCsv(false);
     }

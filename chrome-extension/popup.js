@@ -1033,7 +1033,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 
     if (!cloudEntitlements) {
       cloudQuotaStrip.dataset.state = "loading";
-      quotaPlanLabel.textContent = "MapLead Cloud";
+      quotaPlanLabel.textContent = "MegaLead Cloud";
       quotaCountLabel.textContent = isCheckingEntitlements
         ? t("quotaCheckingPlan")
         : t("quotaConnected");
@@ -1427,7 +1427,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     );
 
     const endpoint = `${parsed.baseUrl}/api/extension/sync`;
-    const manifestVersion = chrome.runtime?.getManifest?.()?.version || "1.4.4";
+    const manifestVersion = chrome.runtime?.getManifest?.()?.version || "1.4.6";
     const campaignName =
       (cloudConfig.campaignName || "").trim() ||
       (keywords[0] || "").trim() ||
@@ -1619,7 +1619,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     const dateSlug = new Date().toISOString().slice(0, 10);
     const link = document.createElement("a");
     link.href = url;
-    link.download = `maplead-leads-${dateSlug}.csv`;
+    link.download = `megalead-leads-${dateSlug}.csv`;
     document.body.appendChild(link);
     link.click();
     link.remove();

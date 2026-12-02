@@ -783,7 +783,7 @@ export function sandboxIngestExtensionBatch(params: {
   if (!campaign) {
     if (usageBefore.campaigns_count >= usageBefore.limits.maxCampaigns) {
       throw createQuotaError(
-        `Campaign limit reached (${usageBefore.campaigns_count}/${usageBefore.limits.maxCampaigns} on ${usageBefore.plan_label} plan). Delete an old campaign or upgrade in MapLead Cloud.`,
+        `Campaign limit reached (${usageBefore.campaigns_count}/${usageBefore.limits.maxCampaigns} on ${usageBefore.plan_label} plan). Delete an old campaign or upgrade in MegaLead Cloud.`,
         402
       );
     }
@@ -835,7 +835,7 @@ export function sandboxIngestExtensionBatch(params: {
 
   if (insertedCount === 0 && updatedCount === 0 && quotaSkippedCount > 0) {
     throw createQuotaError(
-      `Monthly lead quota reached (${usageBefore.leads_this_month}/${usageBefore.limits.monthlyLeads} leads on ${usageBefore.plan_label} plan). Upgrade your plan in MapLead Cloud to sync more leads.`,
+      `Monthly lead quota reached (${usageBefore.leads_this_month}/${usageBefore.limits.monthlyLeads} leads on ${usageBefore.plan_label} plan). Upgrade your plan in MegaLead Cloud to sync more leads.`,
       402
     );
   }

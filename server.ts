@@ -476,11 +476,11 @@ async function createServer() {
         );
       }
 
-      const zipBuffer = buildExtensionZip(extDir, 'maplead-chrome-extension', overrides);
+      const zipBuffer = buildExtensionZip(extDir, 'megalead-chrome-extension', overrides);
       res.setHeader('Content-Type', 'application/zip');
       res.setHeader(
         'Content-Disposition',
-        'attachment; filename="maplead-chrome-extension.zip"'
+        'attachment; filename="megalead-chrome-extension.zip"'
       );
       res.setHeader('Cache-Control', 'no-store');
       res.send(zipBuffer);
@@ -935,7 +935,7 @@ async function createServer() {
       res.setHeader('Content-Type', 'text/csv; charset=utf-8');
       res.setHeader(
         'Content-Disposition',
-        `attachment; filename="maplead-cloud-export-${dateSlug}.csv"`
+        `attachment; filename="megalead-cloud-export-${dateSlug}.csv"`
       );
       res.setHeader('Cache-Control', 'no-store');
       res.setHeader('X-Export-Row-Count', String(exportedLeads.length));

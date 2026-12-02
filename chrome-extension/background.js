@@ -302,13 +302,7 @@ async function handleOpenCloudDashboard(rawApiBaseUrl) {
 async function handleStart(keywords) {
   if (!keywords || keywords.length === 0) return;
 
-  const { cloudConfig, extractionRunId = 0 } = await chrome.storage.local.get([
-    "cloudConfig",
-    "extractionRunId"
-  ]);
-  if (!cloudConfig?.apiBaseUrl || !cloudConfig?.syncToken) {
-    return;
-  }
+  const { extractionRunId = 0 } = await chrome.storage.local.get("extractionRunId");
 
   const runId = extractionRunId + 1;
   await chrome.storage.local.set({
@@ -393,54 +387,80 @@ async function runCurrentKeyword(runId) {
   const latest = await chrome.storage.local.get(["scraperState", "extractionRunId"]);
   if (latest.scraperState !== "RUNNING" || latest.extractionRunId !== runId) return;
 
-  let targetTab = null;
+  let targetTabId = null;
+  let injected = false;
+  let fallbackTimer = null;
 
-  if (existingTabs.length > 0) {
-    targetTab = existingTabs[0];
-    await chrome.storage.local.set({ activeTabId: targetTab.id });
-    targetTab = await chrome.tabs.update(targetTab.id, { url: targetUrl, active: true });
-  } else {
-    targetTab = await chrome.tabs.create({ url: targetUrl, active: true });
-    await chrome.storage.local.set({ activeTabId: targetTab.id });
-  }
+  const injectAndStart = () => {
+    if (injected || targetTabId === null) return;
+    injected = true;
+    chrome.tabs.onUpdated.removeListener(tabListener);
+    if (fallbackTimer) {
+      clearTimeout(fallbackTimer);
+      fallbackTimer = null;
+    }
+
+    // Give Google Maps SPA extra time to mount and hydrate the results feed
+    setTimeout(async () => {
+      const current = await chrome.storage.local.get(["scraperState", "extractionRunId"]);
+      if (
+        (current.scraperState !== "RUNNING" && current.scraperState !== "PAUSED") ||
+        current.extractionRunId !== runId
+      ) return;
+
+      try {
+        await chrome.scripting.executeScript({
+          target: { tabId: targetTabId },
+          files: ["content.js"]
+        });
+      } catch (error) {
+        console.error("[Extractor] Could not inject content script:", error);
+        return;
+      }
+
+      const latestState = await chrome.storage.local.get(["scraperState", "extractionRunId"]);
+      if (
+        (latestState.scraperState !== "RUNNING" && latestState.scraperState !== "PAUSED") ||
+        latestState.extractionRunId !== runId
+      ) return;
+
+      chrome.tabs.sendMessage(targetTabId, {
+        action: "START_SCRAPING_KEYWORD",
+        keyword,
+        runId
+      }).catch((error) => console.error("[Extractor] Could not start scraper in tab:", error));
+    }, 2800);
+  };
 
   const tabListener = (tabId, changeInfo) => {
-    if (tabId === targetTab.id && changeInfo.status === "complete") {
-      chrome.tabs.onUpdated.removeListener(tabListener);
-      setTimeout(async () => {
-        const current = await chrome.storage.local.get(["scraperState", "extractionRunId"]);
-        if (
-          (current.scraperState !== "RUNNING" && current.scraperState !== "PAUSED") ||
-          current.extractionRunId !== runId
-        ) return;
-
-        try {
-          await chrome.scripting.executeScript({
-            target: { tabId: targetTab.id },
-            files: ["content.js"]
-          });
-        } catch (error) {
-          console.error("[Extractor] Could not inject content script:", error);
-          return;
-        }
-
-        const latest = await chrome.storage.local.get(["scraperState", "extractionRunId"]);
-        if (
-          (latest.scraperState !== "RUNNING" && latest.scraperState !== "PAUSED") ||
-          latest.extractionRunId !== runId
-        ) return;
-
-        chrome.tabs.sendMessage(targetTab.id, {
-          action: "START_SCRAPING_KEYWORD",
-          keyword,
-          runId
-        }).catch((error) => console.error("[Extractor] Could not start scraper in tab:", error));
-      }, 3000);
+    if (tabId === targetTabId && changeInfo.status === "complete") {
+      injectAndStart();
     }
   };
 
+  // Register listener BEFORE navigating so we never miss the new page's complete event
   chrome.tabs.onUpdated.addListener(tabListener);
-  if (targetTab.status === "complete") {
-    tabListener(targetTab.id, { status: "complete" });
+
+  if (existingTabs.length > 0) {
+    targetTabId = existingTabs[0].id;
+    await chrome.storage.local.set({ activeTabId: targetTabId });
+    await chrome.tabs.update(targetTabId, { url: targetUrl, active: true });
+  } else {
+    const createdTab = await chrome.tabs.create({ url: targetUrl, active: true });
+    targetTabId = createdTab.id;
+    await chrome.storage.local.set({ activeTabId: targetTabId });
   }
+
+  // Fallback in case the tab was already on the exact same URL and never emits a new complete event
+  fallbackTimer = setTimeout(async () => {
+    if (injected || targetTabId === null) return;
+    try {
+      const tab = await chrome.tabs.get(targetTabId);
+      if (tab && tab.status === "complete") {
+        injectAndStart();
+      }
+    } catch {
+      chrome.tabs.onUpdated.removeListener(tabListener);
+    }
+  }, 6500);
 }
