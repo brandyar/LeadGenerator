@@ -14,6 +14,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   const btnEnrichLabel = document.getElementById("btnEnrichLabel");
   const btnDeduplicate = document.getElementById("btnDeduplicate");
   const btnClear = document.getElementById("btnClear");
+  const btnExportCsv = document.getElementById("btnExportCsv");
 
   const cloudQuotaStrip = document.getElementById("cloudQuotaStrip");
   const quotaPlanLabel = document.getElementById("quotaPlanLabel");
@@ -62,6 +63,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   const cloudSyncStatus = document.getElementById("cloudSyncStatus");
 
   const i18n = window.MapLeadI18n;
+  const FREE_CSV_TOTAL_LIMIT = 300;
   let currentLang = "en";
   let latestStore = {};
   let cloudEntitlements = null;
@@ -155,7 +157,8 @@ document.addEventListener("DOMContentLoaded", async () => {
     "stats",
     "websiteEnrichment",
     "cloudConfig",
-    "defaultCloudApiUrl"
+    "defaultCloudApiUrl",
+    "freeCsvExportedTotal"
   ]);
   latestStore = data;
 
@@ -180,7 +183,8 @@ document.addEventListener("DOMContentLoaded", async () => {
           "stats",
           "websiteEnrichment",
           "cloudConfig",
-          "defaultCloudApiUrl"
+          "defaultCloudApiUrl",
+          "freeCsvExportedTotal"
         ],
         (updatedData) => {
           const wasConnected = Boolean(
@@ -213,30 +217,6 @@ document.addEventListener("DOMContentLoaded", async () => {
     if (!rawText) {
       setCloudSyncFeedback(t("errEnterQuery"), true);
       keywordInput.focus();
-      return;
-    }
-
-    const hasCloud = Boolean(
-      latestStore.cloudConfig?.apiBaseUrl && latestStore.cloudConfig?.syncToken
-    );
-    if (!hasCloud) {
-      setCloudSyncFeedback(t("errSignInToStart"), true);
-      cloudSettingsPanel.hidden = false;
-      updateCloudPanelState(latestStore.cloudConfig, latestStore.defaultCloudApiUrl);
-      await handleCloudWebConnect();
-      return;
-    }
-
-    const check = await refreshCloudEntitlements({ interactive: true });
-    if (!check.ok) {
-      setCloudSyncFeedback(check.error || t("errVerifyAccount"), true);
-      return;
-    }
-    if (!check.entitlements?.can_collect) {
-      setCloudSyncFeedback(
-        check.entitlements?.message || t("errMonthlyLimit"),
-        true
-      );
       return;
     }
 
@@ -295,6 +275,9 @@ document.addEventListener("DOMContentLoaded", async () => {
   cloudCampaignNameInput.addEventListener("change", handleCampaignNameChange);
   btnSaveCloudConfig.addEventListener("click", handleSaveCloudConfig);
   btnSyncCloud.addEventListener("click", syncLeadsToCloud);
+  if (btnExportCsv) {
+    btnExportCsv.addEventListener("click", exportLeadsToCsv);
+  }
 
   function resetClearConfirm() {
     clearConfirmArmed = false;
@@ -412,23 +395,6 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   async function enrichWebsites() {
     if (isEnrichingWebsites) return;
-
-    const hasCloud = Boolean(
-      latestStore.cloudConfig?.apiBaseUrl && latestStore.cloudConfig?.syncToken
-    );
-    if (!hasCloud) {
-      setCloudSyncFeedback(t("enrichConnectRequired"), true);
-      cloudSettingsPanel.hidden = false;
-      updateCloudPanelState(latestStore.cloudConfig, latestStore.defaultCloudApiUrl);
-      await handleCloudWebConnect();
-      return;
-    }
-
-    const check = await refreshCloudEntitlements({ interactive: true });
-    if (!check.ok) {
-      setCloudSyncFeedback(check.error || t("errVerifyAccount"), true);
-      return;
-    }
 
     const leads = latestStore.leads || [];
     const enrichmentCache = latestStore.websiteEnrichment || {};
@@ -863,15 +829,33 @@ document.addEventListener("DOMContentLoaded", async () => {
     return website ? enrichmentCache[website.host] || {} : {};
   }
 
+  function getFreeCsvRemaining(store = latestStore) {
+    const used = Math.max(0, Number(store?.freeCsvExportedTotal || 0));
+    return Math.max(0, FREE_CSV_TOTAL_LIMIT - used);
+  }
+
+  function hasPaidCloudPlan() {
+    const plan = String(cloudEntitlements?.plan || "").toLowerCase();
+    return plan === "pro" || plan === "agency";
+  }
+
   function renderQuotaStrip(hasCloudConfig) {
     if (!cloudQuotaStrip) return;
     if (!hasCloudConfig) {
-      cloudQuotaStrip.dataset.state = "disconnected";
-      quotaPlanLabel.textContent = t("quotaRequired");
-      quotaCountLabel.textContent = t("quotaSignInToCollect");
-      btnQuotaAction.textContent = t("quotaSignIn");
+      const remaining = getFreeCsvRemaining(latestStore);
+      const used = FREE_CSV_TOTAL_LIMIT - remaining;
+      const pct = Math.min(100, Math.round((used / FREE_CSV_TOTAL_LIMIT) * 100));
+      cloudQuotaStrip.dataset.state = remaining === 0 ? "limit" : "free";
+      quotaPlanLabel.textContent = t("quotaFreeMode");
+      quotaCountLabel.textContent =
+        remaining === 0
+          ? t("quotaFreeModeExhausted", { limit: FREE_CSV_TOTAL_LIMIT })
+          : t("quotaFreeModeHint", { remaining, limit: FREE_CSV_TOTAL_LIMIT });
+      btnQuotaAction.textContent = remaining === 0 ? t("quotaUpgrade") : t("quotaSignIn");
       btnQuotaAction.hidden = false;
-      quotaTrack.hidden = true;
+      quotaTrack.hidden = false;
+      quotaBarFill.style.width = `${pct}%`;
+      quotaBarFill.dataset.level = pct >= 100 ? "limit" : pct >= 80 ? "warn" : "ok";
       return;
     }
 
@@ -953,7 +937,7 @@ document.addEventListener("DOMContentLoaded", async () => {
           response.status === 401
             ? t("errTokenExpired")
             : response.status === 403
-              ? t("errOfficialBuild")
+              ? payload.error || t("errAccessDenied")
               : payload.error || `HTTP ${response.status}`;
         renderQuotaStrip(true);
         return { ok: false, error: payload.error || entitlementsError };
@@ -1026,6 +1010,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 
     btnDeduplicate.disabled = leads.length === 0;
     btnClear.disabled = leads.length === 0;
+    if (btnExportCsv) btnExportCsv.disabled = leads.length === 0;
     if (leads.length === 0) resetClearConfirm();
     btnSyncCloud.disabled = isSyncingCloud || leads.length === 0;
 
@@ -1280,7 +1265,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     );
 
     const endpoint = `${parsed.baseUrl}/api/extension/sync`;
-    const manifestVersion = chrome.runtime?.getManifest?.()?.version || "1.4.1";
+    const manifestVersion = chrome.runtime?.getManifest?.()?.version || "1.4.3";
     const campaignName =
       (cloudConfig.campaignName || "").trim() ||
       (keywords[0] || "").trim() ||
@@ -1358,6 +1343,143 @@ document.addEventListener("DOMContentLoaded", async () => {
     } finally {
       isSyncingCloud = false;
       updateUI(latestStore);
+    }
+  }
+
+  /* ==========================================================================
+     Free Local CSV Export (No Subscription Required)
+     ========================================================================== */
+
+  function escapeCsvCell(value) {
+    let str = String(value ?? "");
+    if (/^[=+\-@\t\r]/.test(str)) {
+      str = `'${str}`;
+    }
+    if (/[",\n\r]/.test(str)) {
+      return `"${str.replace(/"/g, '""')}"`;
+    }
+    return str;
+  }
+
+  async function exportLeadsToCsv() {
+    const {
+      leads = [],
+      websiteEnrichment = {},
+      freeCsvExportedTotal = 0
+    } = await chrome.storage.local.get([
+      "leads",
+      "websiteEnrichment",
+      "freeCsvExportedTotal"
+    ]);
+    if (!leads.length) {
+      setCloudSyncFeedback(t("exportNoListings"), true);
+      return;
+    }
+
+    const isPaid = hasPaidCloudPlan();
+    const usedBefore = Math.max(0, Number(freeCsvExportedTotal || 0));
+    const remainingBefore = Math.max(0, FREE_CSV_TOTAL_LIMIT - usedBefore);
+
+    if (!isPaid && remainingBefore <= 0) {
+      setCloudSyncFeedback(t("exportFreeLimitReached"), true);
+      renderQuotaStrip(
+        Boolean(latestStore.cloudConfig?.apiBaseUrl && latestStore.cloudConfig?.syncToken)
+      );
+      return;
+    }
+
+    const truncated = !isPaid && leads.length > remainingBefore;
+    const targetLeads = truncated ? leads.slice(0, remainingBefore) : leads;
+
+    const headers = [
+      "Business Name",
+      "Category",
+      "Phone",
+      "Website",
+      "Primary Email",
+      "All Emails",
+      "Social Profiles",
+      "Address",
+      "City",
+      "Country",
+      "Rating",
+      "Reviews",
+      "Opening Hours",
+      "Website Title",
+      "Website Description",
+      "Google Maps URL",
+      "Keyword",
+      "Scraped At"
+    ];
+
+    const rows = targetLeads.map((lead) => {
+      const enriched = getEnrichmentForLead(lead, websiteEnrichment);
+      const emails = Array.isArray(enriched.emails) ? enriched.emails : [];
+      const socials = Array.isArray(enriched.socialLinks) ? enriched.socialLinks : [];
+      return [
+        lead.name || "",
+        lead.category || "",
+        lead.phone || "",
+        lead.website || "",
+        emails[0] || "",
+        emails.join("; "),
+        socials.join("; "),
+        lead.address || "",
+        lead.city || "",
+        lead.country || "",
+        lead.rating ?? "",
+        lead.reviews ?? lead.reviewsCount ?? "",
+        lead.hours || lead.openingHours || "",
+        enriched.pageTitle || "",
+        enriched.metaDescription || "",
+        lead.mapsUrl || "",
+        lead.keyword || "",
+        lead.scrapedAt || ""
+      ]
+        .map(escapeCsvCell)
+        .join(",");
+    });
+
+    const csvContent = "\uFEFF" + [headers.map(escapeCsvCell).join(","), ...rows].join("\r\n");
+    const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const dateSlug = new Date().toISOString().slice(0, 10);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `maplead-leads-${dateSlug}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+
+    if (isPaid) {
+      setCloudSyncFeedback(
+        targetLeads.length === 1
+          ? t("exportDoneUnlimitedSingle")
+          : t("exportDoneUnlimitedPlural", { count: targetLeads.length })
+      );
+      return;
+    }
+
+    const nextUsed = Math.min(FREE_CSV_TOTAL_LIMIT, usedBefore + targetLeads.length);
+    const nextRemaining = Math.max(0, FREE_CSV_TOTAL_LIMIT - nextUsed);
+    await chrome.storage.local.set({ freeCsvExportedTotal: nextUsed });
+    latestStore.freeCsvExportedTotal = nextUsed;
+    renderQuotaStrip(
+      Boolean(latestStore.cloudConfig?.apiBaseUrl && latestStore.cloudConfig?.syncToken)
+    );
+
+    if (truncated) {
+      setCloudSyncFeedback(
+        t("exportTruncatedFree", { exported: targetLeads.length, total: leads.length }),
+        true
+      );
+    } else {
+      setCloudSyncFeedback(
+        targetLeads.length === 1
+          ? t("exportDoneSingle", { remaining: nextRemaining })
+          : t("exportDonePlural", { count: targetLeads.length, remaining: nextRemaining })
+      );
     }
   }
 

@@ -51,10 +51,10 @@
     </header>
 
     <!-- Live Cloud Plan & Monthly Quota Strip -->
-    <section id="cloudQuotaStrip" class="quota-strip" data-state="disconnected">
+    <section id="cloudQuotaStrip" class="quota-strip" data-state="free">
       <div class="quota-top">
-        <span id="quotaPlanLabel" class="quota-plan" data-i18n="quotaRequired">Cloud Account Required</span>
-        <span id="quotaCountLabel" class="quota-count" data-i18n="quotaSignInToCollect">Sign in to collect</span>
+        <span id="quotaPlanLabel" class="quota-plan" data-i18n="quotaFreeMode">Free Mode</span>
+        <span id="quotaCountLabel" class="quota-count">300 / 300 free CSV left</span>
         <button id="btnQuotaAction" class="quota-action" type="button" data-i18n="quotaSignIn">Sign In</button>
       </div>
       <div id="quotaTrack" class="quota-track" hidden>
@@ -244,14 +244,24 @@
 
     <!-- Export & Cloud Sync Footer -->
     <footer class="footer">
-      <button id="btnSyncCloud" class="btn btn-cloud-sync" type="button" disabled data-i18n-title="syncToCloudTitle" title="Sync saved listings and website contact details to your MapLead Cloud workspace">
-        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M12 13v8"></path>
-          <path d="M4 14.899A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.242"></path>
-          <path d="m8 17 4-4 4 4"></path>
-        </svg>
-        <span id="btnSyncCloudLabel">Sync to Cloud</span>
-      </button>
+      <div class="footer-primary">
+        <button id="btnSyncCloud" class="btn btn-cloud-sync" type="button" disabled data-i18n-title="syncToCloudTitle" title="Sync saved listings and website contact details to your MapLead Cloud workspace">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 13v8"></path>
+            <path d="M4 14.899A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.242"></path>
+            <path d="m8 17 4-4 4 4"></path>
+          </svg>
+          <span id="btnSyncCloudLabel">Sync to Cloud</span>
+        </button>
+        <button id="btnExportCsv" class="btn btn-export-free" type="button" disabled data-i18n-title="exportCsvTitle" title="Download all collected listings as a free CSV file (no subscription required)">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+            <polyline points="7 10 12 15 17 10"></polyline>
+            <line x1="12" y1="15" x2="12" y2="3"></line>
+          </svg>
+          <span data-i18n="exportCsvFree">Export CSV</span>
+        </button>
+      </div>
       <div id="cloudSyncStatus" class="cloud-sync-feedback" role="status" aria-live="polite" hidden></div>
       <div class="footer-utilities">
         <button id="btnOpenCloud" class="btn btn-outline" type="button" data-i18n-title="openCloudTitle" title="Open MapLead Cloud workspace to filter, score, and export leads">

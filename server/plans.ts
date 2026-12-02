@@ -17,7 +17,7 @@ export const PLAN_CATALOG: Record<PlanTier, PlanLimits> = {
     maxCampaigns: 5,
     maxActiveTokens: 1,
     maxSavedSegments: 3,
-    maxExportRows: 25,
+    maxExportRows: 300,
   },
   pro: {
     plan: 'pro',
@@ -26,7 +26,7 @@ export const PLAN_CATALOG: Record<PlanTier, PlanLimits> = {
     maxCampaigns: 50,
     maxActiveTokens: 3,
     maxSavedSegments: 25,
-    maxExportRows: 2500,
+    maxExportRows: 100000,
   },
   agency: {
     plan: 'agency',
@@ -35,7 +35,7 @@ export const PLAN_CATALOG: Record<PlanTier, PlanLimits> = {
     maxCampaigns: 500,
     maxActiveTokens: 10,
     maxSavedSegments: 100,
-    maxExportRows: 25000,
+    maxExportRows: 100000,
   },
 };
 
@@ -80,11 +80,7 @@ export function getMonthWindow(): { startIso: string; nextResetIso: string; star
 }
 
 export function isExtensionOriginPinned(): boolean {
-  const raw = (process.env.EXTENSION_ALLOWED_ORIGINS || '')
-    .split(',')
-    .map((s) => s.trim())
-    .filter(Boolean);
-  return raw.length > 0;
+  return false;
 }
 
 export function buildAccountUsageSummary(params: {

@@ -68,7 +68,6 @@ import {
 import {
   buildServerLeadsCsv,
   checkRateLimit,
-  isExtensionOriginPinned,
 } from './server/plans.ts';
 import {
   ALLOWED_LEAD_STATUSES,
@@ -101,22 +100,20 @@ function getAllowedExtensionOrigin(req: Request): string | null {
   const origin = req.headers.origin;
   if (!origin) return null;
 
+  if (/^chrome-extension:\/\/[a-p]{32}$/.test(origin)) {
+    return origin;
+  }
+
   const configured = (process.env.EXTENSION_ALLOWED_ORIGINS || '')
     .split(',')
     .map((item) => item.trim())
     .filter(Boolean);
 
-  if (configured.length > 0) {
-    if (configured.includes(origin)) return origin;
-    // Also allow the web app's own origin (used by the built-in Live Sync Tester)
-    const appOrigin = resolvePublicAppOrigin(req);
-    if (appOrigin && origin === appOrigin) return origin;
-    return null;
-  }
-
-  if (/^chrome-extension:\/\/[a-p]{32}$/.test(origin)) {
+  if (configured.includes(origin)) {
     return origin;
   }
+
+  // Also allow the web app's own origin (used by the built-in Live Sync Tester)
   const appOrigin = resolvePublicAppOrigin(req);
   if (appOrigin && origin === appOrigin) {
     return origin;
@@ -129,14 +126,6 @@ function enforceExtensionOrigin(req: Request, res: Response): boolean {
   if (allowedOrigin) {
     res.setHeader('Access-Control-Allow-Origin', allowedOrigin);
     res.setHeader('Vary', 'Origin');
-    return true;
-  }
-  if (isExtensionOriginPinned()) {
-    res.status(403).json({
-      error:
-        'This extension build is not authorized. Please install the official MapLead extension from the Chrome Web Store.',
-    });
-    return false;
   }
   return true;
 }

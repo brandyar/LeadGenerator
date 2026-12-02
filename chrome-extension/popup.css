@@ -1219,6 +1219,13 @@ td a:hover {
   border-top: 1px solid var(--border);
 }
 
+.footer-primary {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 6px;
+  align-items: stretch;
+}
+
 .btn-cloud-sync {
   width: 100%;
   min-height: 36px;
@@ -1246,6 +1253,28 @@ td a:hover {
     inset 0 2px 4px rgb(2 6 23 / 35%);
 }
 
+.btn-export-free {
+  min-height: 36px;
+  padding: 7px 12px;
+  background: linear-gradient(180deg, var(--success-soft) 0%, var(--success-soft-bottom) 100%);
+  border-color: var(--success-border);
+  color: var(--success);
+  box-shadow:
+    0 2px 0 var(--success-border),
+    0 3px 8px -2px rgb(21 128 61 / 12%),
+    inset 0 1px 0 rgb(255 255 255 / 25%);
+}
+
+.btn-export-free:hover:not(:disabled) {
+  filter: brightness(0.97);
+}
+
+.btn-export-free:active:not(:disabled) {
+  box-shadow:
+    0 0 0 var(--success-border),
+    inset 0 2px 3px rgb(21 128 61 / 16%);
+}
+
 .quota-strip {
   flex: 0 0 auto;
   display: flex;
@@ -1255,10 +1284,9 @@ td a:hover {
   border-radius: var(--radius-md);
   border: 1px solid var(--border);
   background: var(--surface);
-  box-shadow: var(--card-shadow);
+  box-shadow: var(--shadow-card);
 }
 
-.quota-strip[data-state="disconnected"],
 .quota-strip[data-state="limit"] {
   border-color: var(--danger-border, rgba(220, 38, 38, 0.28));
 }

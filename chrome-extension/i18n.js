@@ -22,8 +22,9 @@
       "plan.pro": "Pro",
       "plan.agency": "Agency",
 
-      quotaRequired: "Cloud Account Required",
-      quotaSignInToCollect: "Sign in to collect",
+      quotaFreeMode: "Free Mode",
+      quotaFreeModeHint: "{remaining} / {limit} free CSV left",
+      quotaFreeModeExhausted: "0 / {limit} free CSV left",
       quotaSignIn: "Sign In",
       quotaVerificationNeeded: "Verification Needed",
       quotaReconnect: "Reconnect",
@@ -39,7 +40,7 @@
       errPermRequiredShort: "Permission required",
       errPermRequiredCloud: "Permission required to reach MapLead Cloud.",
       errTokenExpired: "Token expired — reconnect",
-      errOfficialBuild: "Official store build required",
+      errAccessDenied: "Access denied",
       errCloudUnreachable: "Cloud unreachable",
       errCouldNotReachCloud: "Could not reach MapLead Cloud server.",
 
@@ -172,6 +173,19 @@
         "Synced {received} listings · {inserted} new · {updated} updated. Open Cloud to score & export.",
       syncCouldNotReach: "Could not reach MapLead Cloud.",
 
+      exportCsvFree: "Export CSV",
+      exportCsvTitle:
+        "Download collected listings as a free CSV file (up to 300 free rows total)",
+      exportNoListings: "No saved listings yet to export.",
+      exportDoneSingle: "Exported 1 listing to CSV · {remaining} free left.",
+      exportDonePlural: "Exported {count} listings to CSV · {remaining} free left.",
+      exportDoneUnlimitedSingle: "Exported 1 listing to CSV.",
+      exportDoneUnlimitedPlural: "Exported {count} listings to CSV.",
+      exportTruncatedFree:
+        "Exported {exported} of {total} listings (300 free CSV limit reached). Upgrade in MapLead Cloud for unlimited exports.",
+      exportFreeLimitReached:
+        "Free CSV export limit reached (300/300). Sign in & upgrade in MapLead Cloud to export more.",
+
       openCloud: "Open Cloud",
       openCloudTitle:
         "Open MapLead Cloud workspace to filter, score, and export leads",
@@ -207,8 +221,9 @@
       "plan.pro": "حرفه‌ای",
       "plan.agency": "آژانس",
 
-      quotaRequired: "ورود به حساب ابری الزامی است",
-      quotaSignInToCollect: "برای شروع وارد شوید",
+      quotaFreeMode: "حالت رایگان",
+      quotaFreeModeHint: "{remaining} از {limit} خروجی CSV رایگان",
+      quotaFreeModeExhausted: "0 از {limit} خروجی CSV رایگان",
       quotaSignIn: "ورود",
       quotaVerificationNeeded: "نیاز به احراز هویت",
       quotaReconnect: "اتصال مجدد",
@@ -224,7 +239,7 @@
       errPermRequiredShort: "نیاز به دسترسی",
       errPermRequiredCloud: "برای ارتباط با سرور MapLead Cloud مجوز لازم است.",
       errTokenExpired: "توکن منقضی شده — دوباره وصل شوید",
-      errOfficialBuild: "نسخه رسمی فروشگاه کروم لازم است",
+      errAccessDenied: "دسترسی مجاز نیست",
       errCloudUnreachable: "سرور در دسترس نیست",
       errCouldNotReachCloud: "امکان ارتباط با سرور MapLead Cloud وجود نداشت.",
 
@@ -354,6 +369,19 @@
       syncResultSuccess:
         "{received} کسب‌وکار همگام‌سازی شد ({inserted} جدید، {updated} به‌روزرسانی). برای امتیازدهی و خروجی، پنل ابری را باز کنید.",
       syncCouldNotReach: "امکان ارتباط با MapLead Cloud وجود نداشت.",
+
+      exportCsvFree: "خروجی CSV رایگان",
+      exportCsvTitle:
+        "دانلود رایگان کسب‌وکارها با فرمت CSV (در مجموع تا 300 ردیف رایگان)",
+      exportNoListings: "هنوز کسب‌وکاری برای خروجی گرفتن وجود ندارد.",
+      exportDoneSingle: "1 کسب‌وکار خروجی CSV گرفته شد · {remaining} خروجی رایگان باقی ماند.",
+      exportDonePlural: "{count} کسب‌وکار خروجی CSV گرفته شد · {remaining} خروجی رایگان باقی ماند.",
+      exportDoneUnlimitedSingle: "1 کسب‌وکار با فرمت CSV خروجی گرفته شد.",
+      exportDoneUnlimitedPlural: "{count} کسب‌وکار با فرمت CSV خروجی گرفته شد.",
+      exportTruncatedFree:
+        "{exported} از {total} کسب‌وکار خروجی گرفته شد (سقف 300 خروجی رایگان CSV پر شد). برای خروجی بیشتر پلن خود را در پنل ابری ارتقا دهید.",
+      exportFreeLimitReached:
+        "سقف کل خروجی رایگان CSV پر شده است (300 از 300). برای خروجی بیشتر وارد پنل MapLead Cloud شوید و اشتراک تهیه کنید.",
 
       openCloud: "باز کردن پنل",
       openCloudTitle:
