@@ -20,6 +20,7 @@ COPY --from=builder /app/dist ./dist
 COPY --from=builder /app/server.ts ./server.ts
 COPY --from=builder /app/server ./server
 COPY --from=builder /app/src/types.ts ./src/types.ts
+COPY --from=builder /app/src/lib/leadIntelligence.ts ./src/lib/leadIntelligence.ts
 COPY --from=builder /app/chrome-extension ./chrome-extension
 
 EXPOSE 3000
