@@ -1313,22 +1313,29 @@ export function LeadsView({
                         className="py-3 px-3 max-w-[195px]"
                         onClick={(e) => e.stopPropagation()}
                       >
-                        <div dir="ltr" className="font-mono text-[11px] text-slate-700 tabular-nums truncate text-start">
-                          {lead.phone || '—'}
+                        <div className="text-start">
+                          <span
+                            dir="ltr"
+                            className="inline-block font-mono text-[11px] text-slate-700 tabular-nums max-w-full truncate align-top"
+                          >
+                            {lead.phone || '—'}
+                          </span>
                         </div>
                         {websiteHref && (
-                          <a
-                            href={websiteHref}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            dir="ltr"
-                            className="inline-flex items-center gap-1 text-[11px] font-mono text-slate-500 hover:text-blue-600 mt-0.5 max-w-[175px] truncate"
-                          >
-                            <span className="truncate">
-                              {websiteHref.replace(/^https?:\/\/(www\.)?/, '')}
-                            </span>
-                            <ExternalLink className="w-3 h-3 shrink-0" />
-                          </a>
+                          <div className="mt-0.5 text-start">
+                            <a
+                              href={websiteHref}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              dir="ltr"
+                              className="inline-flex items-center gap-1 text-[11px] font-mono text-slate-500 hover:text-blue-600 max-w-[175px] truncate"
+                            >
+                              <span className="truncate">
+                                {websiteHref.replace(/^https?:\/\/(www\.)?/, '')}
+                              </span>
+                              <ExternalLink className="w-3 h-3 shrink-0" />
+                            </a>
+                          </div>
                         )}
                         {contactPageHref && (
                           <div className="mt-0.5">

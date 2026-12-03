@@ -432,9 +432,12 @@ async function createServer() {
     });
   });
 
-  // Download universal, Chrome Web Store-ready Chrome extension (.zip)
+  // Public download of the universal, Chrome Web Store-ready Chrome extension (.zip)
   // Contains ONLY the public app domain (zero user tokens or personal data).
-  app.get('/api/extension/download', requireAuth, (req: AuthedRequest, res) => {
+  const handleExtensionDownload = (req: Request, res: Response) => {
+    if (!enforceRateLimit(res, `ext:dl:${getClientIp(req)}`, 30, 10 * 60_000)) {
+      return;
+    }
     try {
       const extDir = path.resolve(__dirname, 'chrome-extension');
       const appOrigin = resolvePublicAppOrigin(req);
@@ -487,7 +490,10 @@ async function createServer() {
     } catch (err) {
       sendError(res, err, 'Could not package Chrome extension.');
     }
-  });
+  };
+
+  app.get('/api/extension/download', handleExtensionDownload);
+  app.get('/download/extension', handleExtensionDownload);
 
   // Auth routes
   app.post('/api/auth/register', async (req, res) => {
