@@ -116,7 +116,11 @@ const MESSAGES = {
     'auth.password': 'Password',
     'auth.passwordPlaceholder': 'Minimum 8 characters',
     'auth.pleaseWait': 'Please wait...',
-    'auth.createAndContinue': 'Create Account & Continue',
+    'auth.createAndContinue': 'Create Account',
+    'auth.noAccount': "Don't have an account?",
+    'auth.hasAccount': 'Already have an account?',
+    'auth.showPassword': 'Show password',
+    'auth.hidePassword': 'Hide password',
     'auth.failed': 'Authentication failed.',
     'auth.securityNote':
       'Your leads, campaigns, and extension sync tokens are private to your account and secured with encrypted token authentication.',
@@ -449,20 +453,23 @@ const MESSAGES = {
     'auth.connectBannerTitle': 'اتصال افزونه کروم:',
     'auth.connectBannerBody':
       'در فرم زیر وارد شوید یا حساب بسازید؛ افزونه مرورگر شما بلافاصله به صورت خودکار متصل خواهد شد.',
-    'auth.registerHeading': 'ساخت حساب ابری جدید',
-    'auth.loginHeading': 'ورود به فضای کاری',
-    'auth.registerSubtitle':
-      'برای اتصال افزونه کروم و مدیریت تمام لیدهای استخراج‌شده در یک پنل یکپارچه ثبت‌نام کنید.',
-    'auth.loginSubtitle': 'ایمیل و رمز عبور حساب ابری خود را وارد کنید.',
+    'auth.registerHeading': 'ایجاد حساب کاربری',
+    'auth.loginHeading': 'ورود به حساب کاربری',
+    'auth.registerSubtitle': 'مشخصات خود را برای ساخت حساب وارد کنید.',
+    'auth.loginSubtitle': 'ایمیل و رمز عبور خود را وارد کنید.',
     'auth.firstName': 'نام',
     'auth.firstNamePlaceholder': 'علی',
     'auth.lastName': 'نام خانوادگی',
     'auth.lastNamePlaceholder': 'رضایی',
-    'auth.workEmail': 'ایمیل کاری',
+    'auth.workEmail': 'ایمیل',
     'auth.password': 'رمز عبور',
     'auth.passwordPlaceholder': 'حداقل ۸ کاراکتر',
     'auth.pleaseWait': 'لطفاً صبر کنید...',
-    'auth.createAndContinue': 'ساخت حساب و ادامه',
+    'auth.createAndContinue': 'ثبت‌نام',
+    'auth.noAccount': 'حساب کاربری ندارید؟',
+    'auth.hasAccount': 'قبلاً ثبت‌نام کرده‌اید؟',
+    'auth.showPassword': 'نمایش رمز عبور',
+    'auth.hidePassword': 'مخفی کردن رمز عبور',
     'auth.failed': 'احراز هویت ناموفق بود.',
     'auth.securityNote':
       'تمامی لیدها، کمپین‌ها و توکن‌های افزونه شما کاملاً اختصاصی بوده و با احراز هویت رمزنگاری‌شده محافظت می‌شوند.',
@@ -790,16 +797,14 @@ const FA_BREAKDOWN_EXACT: Record<string, string> = {
 };
 
 function detectInitialLanguage(): Language {
-  if (typeof window === 'undefined') return 'en';
+  if (typeof window === 'undefined') return 'fa';
   try {
     const saved = window.localStorage.getItem(STORAGE_KEY);
     if (saved === 'fa' || saved === 'en') return saved;
-    const navLang = (navigator.language || '').toLowerCase();
-    if (navLang.startsWith('fa')) return 'fa';
   } catch {
     // ignore storage errors
   }
-  return 'en';
+  return 'fa';
 }
 
 interface I18nContextValue {
