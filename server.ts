@@ -435,7 +435,7 @@ async function createServer() {
   // Public download of the universal, Chrome Web Store-ready Chrome extension (.zip)
   // Contains ONLY the public app domain (zero user tokens or personal data).
   const handleExtensionDownload = (req: Request, res: Response) => {
-    if (!enforceRateLimit(res, `ext:dl:${getClientIp(req)}`, 30, 10 * 60_000)) {
+    if (!enforceRateLimit(res, `ext:dl:${getClientIp(req)}`, 60, 10 * 60_000)) {
       return;
     }
     try {
@@ -480,6 +480,8 @@ async function createServer() {
       }
 
       const zipBuffer = buildExtensionZip(extDir, 'megalead-chrome-extension', overrides);
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
       res.setHeader('Content-Type', 'application/zip');
       res.setHeader(
         'Content-Disposition',
@@ -494,6 +496,7 @@ async function createServer() {
 
   app.get('/api/extension/download', handleExtensionDownload);
   app.get('/download/extension', handleExtensionDownload);
+  app.get('/megalead-chrome-extension.zip', handleExtensionDownload);
 
   // Auth routes
   app.post('/api/auth/register', async (req, res) => {

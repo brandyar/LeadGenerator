@@ -38,6 +38,7 @@ import {
   updateLead,
 } from './lib/api';
 import { AuthView } from './components/AuthView';
+import { PublicDownloadView } from './components/PublicDownloadView';
 import { type NavSection, Sidebar } from './components/Sidebar';
 import { LeadsView } from './components/LeadsView';
 import { LeadDrawer } from './components/LeadDrawer';
@@ -50,6 +51,15 @@ export default function App() {
   const { t, getPlanLabel } = useI18n();
   const [user, setUser] = useState<CloudUser | null>(null);
   const [checkingSession, setCheckingSession] = useState(true);
+  const [isPublicDownloadRoute, setIsPublicDownloadRoute] = useState(() => {
+    if (typeof window === 'undefined') return false;
+    const pathname = window.location.pathname.replace(/\/+$/, '');
+    const params = new URLSearchParams(window.location.search);
+    return (
+      pathname === '/download/extension' ||
+      params.get('download') === 'extension'
+    );
+  });
   const [activeSection, setActiveSection] = useState<NavSection>('leads');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -606,6 +616,19 @@ export default function App() {
     campaigns: t('section.campaigns'),
     extension: t('section.extension'),
   };
+
+  if (isPublicDownloadRoute) {
+    return (
+      <PublicDownloadView
+        onGoToLogin={() => {
+          setIsPublicDownloadRoute(false);
+          if (typeof window !== 'undefined') {
+            window.history.replaceState({}, '', '/');
+          }
+        }}
+      />
+    );
+  }
 
   if (checkingSession) {
     return (
