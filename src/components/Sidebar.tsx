@@ -68,13 +68,20 @@ export function Sidebar({
 
   const content = (
     <aside className="w-[260px] bg-white border-e border-slate-200 flex flex-col h-full shrink-0">
-      <div className="h-16 px-5 border-b border-slate-200 flex items-center justify-between">
-        <span
-          dir="ltr"
-          className="text-base font-bold tracking-tight text-slate-900 whitespace-nowrap"
-        >
-          {t('app.brand')}
-        </span>
+      <div className="h-16 px-5 border-b border-slate-200 flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <img
+            src="/icon-megalead.png"
+            alt={t('app.brand')}
+            className="w-7 h-7 rounded-lg object-contain shrink-0"
+          />
+          <span
+            dir="ltr"
+            className="text-base font-bold tracking-tight text-slate-900 whitespace-nowrap truncate"
+          >
+            {t('app.brand')}
+          </span>
+        </div>
         <button
           type="button"
           onClick={onCloseMobile}

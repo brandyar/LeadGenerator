@@ -50,12 +50,19 @@ export function AuthView({
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col">
       <header className="border-b border-slate-200 bg-white px-6 lg:px-10 h-16 flex items-center justify-between gap-6">
-        <span
-          dir="ltr"
-          className="text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
-        >
-          {t('app.brand')}
-        </span>
+        <div className="flex items-center gap-2.5 shrink-0">
+          <img
+            src="/icon-megalead.png"
+            alt={t('app.brand')}
+            className="w-8 h-8 rounded-lg object-contain shrink-0"
+          />
+          <span
+            dir="ltr"
+            className="text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap"
+          >
+            {t('app.brand')}
+          </span>
+        </div>
         <div className="hidden lg:flex items-center gap-5 text-xs text-slate-500">
           <span className="whitespace-nowrap">{t('auth.tag1')}</span>
           <span aria-hidden="true">·</span>
