@@ -172,8 +172,11 @@ document.addEventListener("DOMContentLoaded", async () => {
     void refreshCloudEntitlements({ interactive: false });
   }
 
+  let storageRefreshTimer = null;
   chrome.storage.onChanged.addListener((_changes, areaName) => {
-    if (areaName === "local") {
+    if (areaName !== "local") return;
+    clearTimeout(storageRefreshTimer);
+    storageRefreshTimer = setTimeout(() => {
       chrome.storage.local.get(
         [
           "leads",
@@ -209,7 +212,7 @@ document.addEventListener("DOMContentLoaded", async () => {
           }
         }
       );
-    }
+    }, 90);
   });
 
   btnStart.addEventListener("click", async () => {
@@ -311,7 +314,28 @@ document.addEventListener("DOMContentLoaded", async () => {
     updateUI(latestStore);
   });
 
-  // Remove duplicate listings using normalized phone, Maps URL, or business name
+  function extractLeadPlaceKey(rawUrl) {
+    if (!rawUrl || typeof rawUrl !== "string") return "";
+    const decoded = safeDecodeURIComponent(rawUrl.trim());
+    const hexMatch = decoded.match(/!1s(0x[0-9a-f]+:0x[0-9a-f]+)/i);
+    if (hexMatch) return `fid:${hexMatch[1].toLowerCase()}`;
+    const pidMatch = decoded.match(/!1s(ChIJ[A-Za-z0-9_-]+)/);
+    if (pidMatch) return `pid:${pidMatch[1]}`;
+    const ftidMatch = decoded.match(/[?&]ftid=(0x[0-9a-f]+:0x[0-9a-f]+)/i);
+    if (ftidMatch) return `fid:${ftidMatch[1].toLowerCase()}`;
+    const cidMatch = decoded.match(/[?&]cid=(\d+)/i);
+    if (cidMatch) return `cid:${cidMatch[1]}`;
+    const canon = rawUrl
+      .split("?")[0]
+      .replace(/\/@[^/]+\//, "/")
+      .replace(/\/data=.*$/, "")
+      .replace(/\/+$/, "")
+      .trim()
+      .toLowerCase();
+    return canon ? `url:${canon}` : "";
+  }
+
+  // Remove duplicate listings using canonical Place ID, normalized phone, Maps URL, or business name
   btnDeduplicate.addEventListener("click", async () => {
     const { leads = [] } = await chrome.storage.local.get("leads");
     if (leads.length === 0) {
@@ -324,21 +348,28 @@ document.addEventListener("DOMContentLoaded", async () => {
 
     for (const lead of leads) {
       const phoneDigits = lead.phone ? lead.phone.replace(/\D/g, "") : null;
-      const cleanUrl = lead.mapsUrl ? lead.mapsUrl.split("?")[0] : null;
-      const nameKey = lead.name ? lead.name.trim().toLowerCase() : null;
+      const placeKey = lead.placeKey || extractLeadPlaceKey(lead.mapsUrl || "");
+      const nameKey = lead.name
+        ? lead.name
+            .normalize("NFKC")
+            .replace(/[\u200B-\u200F\uFEFF]/g, "")
+            .replace(/\s+/g, " ")
+            .trim()
+            .toLowerCase()
+        : null;
 
       const phoneIdentifier = phoneDigits && phoneDigits.length >= 7 ? `phone:${phoneDigits}` : null;
-      const urlIdentifier = cleanUrl ? `url:${cleanUrl}` : null;
+      const placeIdentifier = placeKey ? `place:${placeKey}` : null;
       const nameIdentifier = nameKey ? `name:${nameKey}` : null;
 
       const isSeen =
+        (placeIdentifier && seenIdentifiers.has(placeIdentifier)) ||
         (phoneIdentifier && seenIdentifiers.has(phoneIdentifier)) ||
-        (urlIdentifier && seenIdentifiers.has(urlIdentifier)) ||
         (nameIdentifier && seenIdentifiers.has(nameIdentifier));
 
       if (!isSeen) {
+        if (placeIdentifier) seenIdentifiers.add(placeIdentifier);
         if (phoneIdentifier) seenIdentifiers.add(phoneIdentifier);
-        if (urlIdentifier) seenIdentifiers.add(urlIdentifier);
         if (nameIdentifier) seenIdentifiers.add(nameIdentifier);
         uniqueLeads.push(lead);
       }
@@ -1427,7 +1458,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     );
 
     const endpoint = `${parsed.baseUrl}/api/extension/sync`;
-    const manifestVersion = chrome.runtime?.getManifest?.()?.version || "1.4.6";
+    const manifestVersion = chrome.runtime?.getManifest?.()?.version || "1.4.7";
     const campaignName =
       (cloudConfig.campaignName || "").trim() ||
       (keywords[0] || "").trim() ||

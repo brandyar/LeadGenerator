@@ -299,9 +299,31 @@ async function handleOpenCloudDashboard(rawApiBaseUrl) {
   return { ok: true };
 }
 
+let activeNavigationCleanup = null;
+
+function clearActiveNavigation() {
+  if (typeof activeNavigationCleanup === "function") {
+    try {
+      activeNavigationCleanup();
+    } catch {
+      // Ignore cleanup errors
+    }
+    activeNavigationCleanup = null;
+  }
+}
+
+// Lightweight keep-alive channel while content script is actively scraping
+chrome.runtime.onConnect.addListener((port) => {
+  if (port.name !== "megalead-keepalive") return;
+  port.onMessage.addListener(() => {
+    // Receiving periodic pings keeps the MV3 service worker awake on Windows & macOS
+  });
+});
+
 async function handleStart(keywords) {
   if (!keywords || keywords.length === 0) return;
 
+  clearActiveNavigation();
   const { extractionRunId = 0 } = await chrome.storage.local.get("extractionRunId");
 
   const runId = extractionRunId + 1;
@@ -323,15 +345,22 @@ async function handlePause() {
 
 async function handleResume() {
   await chrome.storage.local.set({ scraperState: "RUNNING" });
-  const { activeTabId, extractionRunId } = await chrome.storage.local.get(["activeTabId", "extractionRunId"]);
+  const { activeTabId, extractionRunId } = await chrome.storage.local.get([
+    "activeTabId",
+    "extractionRunId"
+  ]);
   if (activeTabId) {
-    await sendActiveTabCommand("COMMAND_RESUME", extractionRunId);
+    const delivered = await sendActiveTabCommand("COMMAND_RESUME", extractionRunId);
+    if (!delivered) {
+      await runCurrentKeyword(extractionRunId);
+    }
   } else {
     await runCurrentKeyword(extractionRunId);
   }
 }
 
 async function handleStop() {
+  clearActiveNavigation();
   const { extractionRunId = 0 } = await chrome.storage.local.get("extractionRunId");
   await chrome.storage.local.set({
     scraperState: "STOPPED",
@@ -342,12 +371,14 @@ async function handleStop() {
 
 async function sendActiveTabCommand(action, runId) {
   const { activeTabId } = await chrome.storage.local.get("activeTabId");
-  if (!activeTabId) return;
+  if (!activeTabId) return false;
 
   try {
     await chrome.tabs.sendMessage(activeTabId, { action, runId });
+    return true;
   } catch (error) {
     console.warn(`[Extractor] Could not send ${action} to tab ${activeTabId}:`, error);
+    return false;
   }
 }
 
@@ -365,11 +396,69 @@ async function handleKeywordNext(runId) {
     await chrome.storage.local.set({ currentKeywordIndex: nextIndex });
     await runCurrentKeyword(runId);
   } else {
+    clearActiveNavigation();
     await chrome.storage.local.set({ scraperState: "IDLE" });
   }
 }
 
+async function findPreferredMapsTab() {
+  // Prefer a Google Maps tab in the currently focused window (avoids Windows occluded background windows)
+  const localTabs = await chrome.tabs.query({
+    url: ["*://www.google.com/maps/*", "*://maps.google.com/*"],
+    lastFocusedWindow: true
+  });
+  if (localTabs.length > 0) return localTabs[0];
+
+  const anyTabs = await chrome.tabs.query({
+    url: ["*://www.google.com/maps/*", "*://maps.google.com/*"]
+  });
+  return anyTabs.length > 0 ? anyTabs[0] : null;
+}
+
+async function ensureWindowUnoccluded(windowId) {
+  if (windowId === undefined || windowId === null) return;
+  try {
+    const win = await chrome.windows.get(windowId);
+    const updateInfo = { focused: true };
+    if (win.state === "minimized") {
+      updateInfo.state = "normal";
+    }
+    await chrome.windows.update(windowId, updateInfo);
+  } catch {
+    // Ignore window focus errors
+  }
+}
+
+async function sendStartMessageWithRetry(tabId, keyword, runId) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const current = await chrome.storage.local.get(["scraperState", "extractionRunId"]);
+    if (
+      (current.scraperState !== "RUNNING" && current.scraperState !== "PAUSED") ||
+      current.extractionRunId !== runId
+    ) {
+      return;
+    }
+
+    try {
+      await chrome.tabs.sendMessage(tabId, {
+        action: "START_SCRAPING_KEYWORD",
+        keyword,
+        runId
+      });
+      return;
+    } catch (error) {
+      if (attempt === 2) {
+        console.error("[Extractor] Could not start scraper in tab:", error);
+      } else {
+        await new Promise((resolve) => setTimeout(resolve, 650));
+      }
+    }
+  }
+}
+
 async function runCurrentKeyword(runId) {
+  clearActiveNavigation();
+
   const data = await chrome.storage.local.get([
     "keywords",
     "currentKeywordIndex",
@@ -383,13 +472,30 @@ async function runCurrentKeyword(runId) {
 
   const targetUrl = `https://www.google.com/maps/search/${encodeURIComponent(keyword)}?hl=en`;
 
-  const existingTabs = await chrome.tabs.query({ url: "*://www.google.com/maps/*" });
+  const preferredTab = await findPreferredMapsTab();
   const latest = await chrome.storage.local.get(["scraperState", "extractionRunId"]);
   if (latest.scraperState !== "RUNNING" || latest.extractionRunId !== runId) return;
 
   let targetTabId = null;
   let injected = false;
+  let navigationStarted = false;
+  let sawLoading = false;
+  let isNewTab = false;
+  let injectDelayTimer = null;
   let fallbackTimer = null;
+
+  const cleanup = () => {
+    chrome.tabs.onUpdated.removeListener(tabListener);
+    if (injectDelayTimer) {
+      clearTimeout(injectDelayTimer);
+      injectDelayTimer = null;
+    }
+    if (fallbackTimer) {
+      clearTimeout(fallbackTimer);
+      fallbackTimer = null;
+    }
+  };
+  activeNavigationCleanup = cleanup;
 
   const injectAndStart = () => {
     if (injected || targetTabId === null) return;
@@ -400,13 +506,16 @@ async function runCurrentKeyword(runId) {
       fallbackTimer = null;
     }
 
-    // Give Google Maps SPA extra time to mount and hydrate the results feed
-    setTimeout(async () => {
+    // Give Google Maps SPA time to mount and hydrate the results feed
+    injectDelayTimer = setTimeout(async () => {
+      injectDelayTimer = null;
       const current = await chrome.storage.local.get(["scraperState", "extractionRunId"]);
       if (
         (current.scraperState !== "RUNNING" && current.scraperState !== "PAUSED") ||
         current.extractionRunId !== runId
-      ) return;
+      ) {
+        return;
+      }
 
       try {
         await chrome.scripting.executeScript({
@@ -418,41 +527,42 @@ async function runCurrentKeyword(runId) {
         return;
       }
 
-      const latestState = await chrome.storage.local.get(["scraperState", "extractionRunId"]);
-      if (
-        (latestState.scraperState !== "RUNNING" && latestState.scraperState !== "PAUSED") ||
-        latestState.extractionRunId !== runId
-      ) return;
-
-      chrome.tabs.sendMessage(targetTabId, {
-        action: "START_SCRAPING_KEYWORD",
-        keyword,
-        runId
-      }).catch((error) => console.error("[Extractor] Could not start scraper in tab:", error));
-    }, 2800);
+      await sendStartMessageWithRetry(targetTabId, keyword, runId);
+    }, 2400);
   };
 
   const tabListener = (tabId, changeInfo) => {
-    if (tabId === targetTabId && changeInfo.status === "complete") {
+    if (tabId !== targetTabId || !navigationStarted) return;
+    if (changeInfo.status === "loading") {
+      sawLoading = true;
+      return;
+    }
+    if (changeInfo.status === "complete" && (sawLoading || isNewTab)) {
       injectAndStart();
     }
   };
 
-  // Register listener BEFORE navigating so we never miss the new page's complete event
+  // Register listener BEFORE navigating so we never miss the new page's load events
   chrome.tabs.onUpdated.addListener(tabListener);
 
-  if (existingTabs.length > 0) {
-    targetTabId = existingTabs[0].id;
+  if (preferredTab) {
+    targetTabId = preferredTab.id;
     await chrome.storage.local.set({ activeTabId: targetTabId });
+    await ensureWindowUnoccluded(preferredTab.windowId);
+    navigationStarted = true;
     await chrome.tabs.update(targetTabId, { url: targetUrl, active: true });
   } else {
+    isNewTab = true;
+    navigationStarted = true;
     const createdTab = await chrome.tabs.create({ url: targetUrl, active: true });
     targetTabId = createdTab.id;
     await chrome.storage.local.set({ activeTabId: targetTabId });
+    await ensureWindowUnoccluded(createdTab.windowId);
   }
 
-  // Fallback in case the tab was already on the exact same URL and never emits a new complete event
+  // Fallback in case the tab was already on the exact same URL and never emits a loading -> complete cycle
   fallbackTimer = setTimeout(async () => {
+    fallbackTimer = null;
     if (injected || targetTabId === null) return;
     try {
       const tab = await chrome.tabs.get(targetTabId);
@@ -460,7 +570,7 @@ async function runCurrentKeyword(runId) {
         injectAndStart();
       }
     } catch {
-      chrome.tabs.onUpdated.removeListener(tabListener);
+      cleanup();
     }
-  }, 6500);
+  }, 6000);
 }

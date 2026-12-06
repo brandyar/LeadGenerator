@@ -1,5 +1,7 @@
 /**
  * Google Maps Lead Extractor - Robust In-Tab Content Script
+ * Cross-platform (macOS + Windows) hardened with canonical Place ID deduplication,
+ * stale-panel guards, adaptive DOM stabilization, and deterministic scrolling.
  */
 
 (function () {
@@ -9,31 +11,38 @@
   let state = "IDLE";
   let activeKeyword = "";
   let activeRunId = null;
+  let activeFlowId = 0;
+  let storageWriteQueue = Promise.resolve();
 
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-  chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     if (message.action === "START_SCRAPING_KEYWORD") {
-      chrome.storage.local.get(["scraperState", "extractionRunId"]).then((data) => {
-        if (
-          data.extractionRunId !== message.runId ||
-          (data.scraperState !== "RUNNING" && data.scraperState !== "PAUSED")
-        ) {
-          sendResponse({ status: "IGNORED" });
-          return;
-        }
+      chrome.storage.local
+        .get(["scraperState", "extractionRunId"])
+        .then((data) => {
+          if (
+            data.extractionRunId !== message.runId ||
+            (data.scraperState !== "RUNNING" && data.scraperState !== "PAUSED")
+          ) {
+            sendResponse({ status: "IGNORED" });
+            return;
+          }
 
-        activeKeyword = message.keyword;
-        activeRunId = message.runId;
-        state = data.scraperState;
-        startScraperFlow(message.runId).catch((error) => {
-          console.error("[Extractor] Scraper flow failed:", error);
+          activeKeyword = message.keyword;
+          activeRunId = message.runId;
+          state = data.scraperState;
+          const flowId = ++activeFlowId;
+
+          startScraperFlow(message.runId, flowId).catch((error) => {
+            console.error("[Extractor] Scraper flow failed:", error);
+          });
+          sendResponse({ status: "STARTED" });
+        })
+        .catch((error) => {
+          console.error("[Extractor] Could not verify scraper state:", error);
+          sendResponse({ status: "ERROR" });
         });
-        sendResponse({ status: "STARTED" });
-      }).catch((error) => {
-        console.error("[Extractor] Could not verify scraper state:", error);
-        sendResponse({ status: "ERROR" });
-      });
       return true;
     } else if (message.action === "COMMAND_PAUSE") {
       if (message.runId === activeRunId) state = "PAUSED";
@@ -42,18 +51,113 @@
       if (message.runId === activeRunId) state = "RUNNING";
       sendResponse({ status: "RESUMED" });
     } else if (message.action === "COMMAND_STOP") {
-      if (message.runId === activeRunId) state = "STOPPED";
+      if (message.runId === activeRunId) {
+        state = "STOPPED";
+        activeFlowId++;
+      }
       sendResponse({ status: "STOPPED" });
     }
     return true;
   });
 
-  async function checkPausedOrStopped(runId) {
+  /* ==========================================================================
+     Canonical Identity & Normalization Helpers
+     ========================================================================== */
+
+  function safeDecode(value) {
+    try {
+      return decodeURIComponent(value);
+    } catch {
+      return value;
+    }
+  }
+
+  /**
+   * Extracts a stable canonical key for any Google Maps place URL so that:
+   * - Feed card hrefs (without /@lat,lng,zoom/)
+   * - Address bar URLs (with /@lat,lng,zoom/)
+   * - Sponsored/Ad cards vs organic cards for the same business
+   * all resolve to the EXACT same place key.
+   */
+  function extractPlaceKey(rawUrl) {
+    if (!rawUrl || typeof rawUrl !== "string") return "";
+    const decoded = safeDecode(rawUrl.trim());
+
+    const hexFeatureMatch = decoded.match(/!1s(0x[0-9a-f]+:0x[0-9a-f]+)/i);
+    if (hexFeatureMatch) {
+      return `fid:${hexFeatureMatch[1].toLowerCase()}`;
+    }
+
+    const chijMatch = decoded.match(/!1s(ChIJ[A-Za-z0-9_-]+)/);
+    if (chijMatch) {
+      return `pid:${chijMatch[1]}`;
+    }
+
+    const ftidMatch = decoded.match(/[?&]ftid=(0x[0-9a-f]+:0x[0-9a-f]+)/i);
+    if (ftidMatch) {
+      return `fid:${ftidMatch[1].toLowerCase()}`;
+    }
+
+    const cidMatch = decoded.match(/[?&]cid=(\d+)/i);
+    if (cidMatch) {
+      return `cid:${cidMatch[1]}`;
+    }
+
+    const canonicalUrl = normalizeCanonicalMapsUrl(rawUrl);
+    return canonicalUrl ? `url:${canonicalUrl}` : "";
+  }
+
+  function normalizeCanonicalMapsUrl(rawUrl) {
+    if (!rawUrl || typeof rawUrl !== "string") return "";
+    return rawUrl
+      .split("?")[0]
+      .replace(/\/@[^/]+\//, "/")
+      .replace(/\/data=.*$/, "")
+      .replace(/\/+$/, "")
+      .trim()
+      .toLowerCase();
+  }
+
+  function normalizeBusinessName(name) {
+    if (!name || typeof name !== "string") return "";
+    return name
+      .normalize("NFKC")
+      .replace(/[\u200B-\u200F\uFEFF]/g, "")
+      .replace(/\s+/g, " ")
+      .trim()
+      .toLowerCase();
+  }
+
+  function titlesRoughlyMatch(a, b) {
+    const na = normalizeBusinessName(a);
+    const nb = normalizeBusinessName(b);
+    if (!na || !nb) return false;
+    if (na === nb) return true;
+    const minPrefix = Math.min(12, Math.max(4, Math.min(na.length, nb.length)));
+    return (
+      na.includes(nb.slice(0, minPrefix)) ||
+      nb.includes(na.slice(0, minPrefix))
+    );
+  }
+
+  function normalizePhoneDigits(str) {
+    if (!str || typeof str !== "string") return "";
+    const digits = str.replace(/\D/g, "");
+    return digits.length >= 7 && digits.length <= 16 ? digits : "";
+  }
+
+  /* ==========================================================================
+     Lifecycle & Keep-Alive Helpers
+     ========================================================================== */
+
+  async function checkPausedOrStopped(runId, flowId) {
     while (true) {
-      if (runId !== activeRunId || state === "STOPPED") return true;
+      if (runId !== activeRunId || flowId !== activeFlowId || state === "STOPPED") {
+        return true;
+      }
 
       const data = await chrome.storage.local.get(["scraperState", "extractionRunId"]);
-      if (data.extractionRunId !== runId) return true;
+      if (data.extractionRunId !== runId || flowId !== activeFlowId) return true;
       if (data.scraperState === "PAUSED") {
         state = "PAUSED";
         await sleep(300);
@@ -69,6 +173,39 @@
     }
   }
 
+  function openKeepAlivePort() {
+    try {
+      const port = chrome.runtime.connect({ name: "megalead-keepalive" });
+      const interval = setInterval(() => {
+        try {
+          port.postMessage({ type: "PING" });
+        } catch {
+          clearInterval(interval);
+        }
+      }, 20000);
+      return () => {
+        clearInterval(interval);
+        try {
+          port.disconnect();
+        } catch {
+          // Ignore already disconnected port
+        }
+      };
+    } catch {
+      return () => {};
+    }
+  }
+
+  /* ==========================================================================
+     DOM Query & Visibility Helpers
+     ========================================================================== */
+
+  function isElementVisible(el) {
+    if (!el || !document.contains(el)) return false;
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  }
+
   function getFeedElement() {
     return (
       document.querySelector('div[role="feed"]') ||
@@ -80,51 +217,282 @@
 
   function getCardLinks(feed) {
     if (!feed) return [];
-    return Array.from(
+    const links = Array.from(
       feed.querySelectorAll('a.hfpxzc, div.Nv2PK a[href*="/maps/place/"]')
+    );
+    const seenEl = new Set();
+    return links.filter((el) => {
+      if (seenEl.has(el)) return false;
+      seenEl.add(el);
+      return Boolean(el.getAttribute("href"));
+    });
+  }
+
+  function isSystemHeading(text) {
+    if (!text) return true;
+    const lower = text.toLowerCase();
+    return (
+      /^(results\b|نتایج\b|sponsored\b)/i.test(text) ||
+      lower.includes("results for") ||
+      text.includes("نتایج برای")
     );
   }
 
-  function getDetailBusinessTitle() {
-    const detailH1 = document.querySelector("h1.DUwDvf, div.TIHn2 h1, div.lMbq3e h1");
-    if (!detailH1 || !detailH1.innerText) return "";
-    const text = detailH1.innerText.trim();
-    const isSystem =
-      /^(results\b|نتایج\b)/i.test(text) ||
-      text.toLowerCase().includes("results for") ||
-      text.includes("نتایج برای");
-    return isSystem ? "" : text;
+  function getActiveDetailHeadingElement() {
+    const candidates = Array.from(
+      document.querySelectorAll("h1.DUwDvf, div.TIHn2 h1, div.lMbq3e h1")
+    );
+    let fallback = null;
+
+    for (let i = candidates.length - 1; i >= 0; i--) {
+      const el = candidates[i];
+      const text = (el.innerText || el.textContent || "").trim();
+      if (!text || isSystemHeading(text)) continue;
+
+      const main = el.closest('div[role="main"]');
+      const insideFeedOnly = main && main.querySelector('div[role="feed"]');
+      if (insideFeedOnly) continue;
+
+      if (isElementVisible(el)) {
+        return el;
+      }
+      if (!fallback) fallback = el;
+    }
+
+    return fallback;
   }
 
-  async function waitForInitialFeedReady(runId) {
+  function getDetailBusinessTitle() {
+    const detailH1 = getActiveDetailHeadingElement();
+    if (!detailH1) return "";
+    return (detailH1.innerText || detailH1.textContent || "").trim();
+  }
+
+  function getDetailPanelRoot() {
+    const detailH1 = getActiveDetailHeadingElement();
+    if (detailH1) {
+      const main = detailH1.closest('div[role="main"]');
+      if (main && !main.querySelector('div[role="feed"]')) {
+        return main;
+      }
+      const pane = detailH1.closest("div.bJzME, div.m6QErb");
+      if (pane) return pane;
+    }
+    return document;
+  }
+
+  function getDetailSignature(panelRoot) {
+    const root = panelRoot || getDetailPanelRoot();
+    const addrEl = root.querySelector(
+      'button[data-item-id="address"], button[aria-label*="Address:"], button[aria-label*="نشانی:"]'
+    );
+    const phone = extractCleanPhoneNumber(root);
+    const addr = addrEl ? (addrEl.getAttribute("aria-label") || addrEl.innerText || "").trim() : "";
+    const siteEl = root.querySelector(
+      'a[data-item-id="authority"], a[aria-label*="Website:"], a[aria-label*="وب‌سایت:"]'
+    );
+    const site = siteEl ? siteEl.href || "" : "";
+    return { addr, phone, site };
+  }
+
+  function hasDetailActionOrMetadata(panelRoot) {
+    const root = panelRoot || getDetailPanelRoot();
+    return Boolean(
+      root.querySelector(
+        [
+          'button[data-value="Directions"]',
+          'button[aria-label*="Directions"]',
+          'button[aria-label*="مسیریابی"]',
+          'button[data-item-id="address"]',
+          'button[data-item-id^="phone:"]',
+          'a[data-item-id="authority"]',
+          'button[jsaction*="pane.rating.category"]',
+          "button.DkEaL"
+        ].join(", ")
+      )
+    );
+  }
+
+  function isEndOfFeedVisible(feed) {
+    if (!feed) return false;
+    const endEl = feed.querySelector("span.HlvSq");
+    if (endEl && isElementVisible(endEl)) return true;
+
+    const pbEl = feed.querySelector("div.PbZDve");
+    if (pbEl && isElementVisible(pbEl)) {
+      const text = (pbEl.innerText || "").toLowerCase();
+      if (
+        text.includes("end of the list") ||
+        text.includes("پایان فهرست") ||
+        text.includes("you've reached the end")
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /* ==========================================================================
+     Deterministic Scrolling & Clicking (Windows + macOS Safe)
+     ========================================================================== */
+
+  function scrollCardIntoFeedView(feed, clickable) {
+    try {
+      if (feed && feed.contains(clickable)) {
+        const feedRect = feed.getBoundingClientRect();
+        const cardRect = clickable.getBoundingClientRect();
+        const targetTop =
+          feed.scrollTop +
+          (cardRect.top - feedRect.top) -
+          Math.max(40, (feedRect.height - cardRect.height) / 2);
+        feed.scrollTop = Math.max(0, targetTop);
+        return;
+      }
+    } catch {
+      // Fallback below
+    }
+
+    try {
+      clickable.scrollIntoView({ behavior: "instant", block: "center", inline: "nearest" });
+    } catch {
+      clickable.scrollIntoView(true);
+    }
+  }
+
+  function clickCardReliably(clickable, attempt) {
+    try {
+      clickable.focus({ preventScroll: true });
+    } catch {
+      // Ignore focus failures
+    }
+
+    if (attempt === 0) {
+      clickable.click();
+      return;
+    }
+
+    // On retry (common on Windows when Side Panel holds focus or DPI shifts hit target),
+    // dispatch a full pointer + mouse click sequence.
+    const rect = clickable.getBoundingClientRect();
+    const clientX = Math.round(rect.left + rect.width / 2);
+    const clientY = Math.round(rect.top + rect.height / 2);
+    const opts = { bubbles: true, cancelable: true, view: window, clientX, clientY, button: 0 };
+
+    try {
+      clickable.dispatchEvent(new PointerEvent("pointerdown", opts));
+      clickable.dispatchEvent(new MouseEvent("mousedown", opts));
+      clickable.dispatchEvent(new PointerEvent("pointerup", opts));
+      clickable.dispatchEvent(new MouseEvent("mouseup", opts));
+      clickable.dispatchEvent(new MouseEvent("click", opts));
+    } catch {
+      clickable.click();
+    }
+  }
+
+  async function scrollFeedForMore(feed, processedKeys, runId, flowId) {
+    const prevHeight = feed.scrollHeight;
+    const triggerScrollEvents = (targetEl) => {
+      try {
+        targetEl.dispatchEvent(new Event("scroll", { bubbles: true }));
+        targetEl.dispatchEvent(
+          new WheelEvent("wheel", { deltaY: 750, bubbles: true, cancelable: true })
+        );
+      } catch {
+        // Ignore synthetic event errors
+      }
+    };
+
+    feed.scrollTop = feed.scrollHeight;
+    triggerScrollEvents(feed);
+
+    // Poll up to ~3.5s (returns immediately when new cards appear on fast systems,
+    // and nudges scroll on Windows if IntersectionObserver didn't wake up).
+    for (let tick = 0; tick < 10; tick++) {
+      await sleep(350);
+      if (await checkPausedOrStopped(runId, flowId)) return { stopped: true, loadedMore: false };
+
+      const liveFeed = getFeedElement();
+      if (!liveFeed) return { stopped: false, loadedMore: false, endReached: true };
+
+      const links = getCardLinks(liveFeed);
+      const hasUnprocessed = links.some((l) => {
+        const key = extractPlaceKey(l.getAttribute("href") || "");
+        return key && !processedKeys.has(key);
+      });
+
+      if (hasUnprocessed || liveFeed.scrollHeight > prevHeight + 20) {
+        return { stopped: false, loadedMore: true, endReached: false };
+      }
+
+      if (isEndOfFeedVisible(liveFeed)) {
+        return { stopped: false, loadedMore: false, endReached: true };
+      }
+
+      // Mid-wait nudge: scroll up slightly then back to bottom to re-trigger Maps lazy loader
+      if (tick === 4) {
+        liveFeed.scrollTop = Math.max(0, liveFeed.scrollHeight - 260);
+        triggerScrollEvents(liveFeed);
+        await sleep(140);
+        liveFeed.scrollTop = liveFeed.scrollHeight;
+        triggerScrollEvents(liveFeed);
+      }
+    }
+
+    const finalFeed = getFeedElement();
+    const endReached = isEndOfFeedVisible(finalFeed);
+    const loadedMore = Boolean(finalFeed && finalFeed.scrollHeight > prevHeight + 20);
+    return { stopped: false, loadedMore, endReached };
+  }
+
+  /* ==========================================================================
+     Initial Feed Readiness (Supports Multi-Result Feed AND Single-Place Redirect)
+     ========================================================================== */
+
+  async function waitForInitialFeedReady(runId, flowId) {
     let feed = null;
     let attempts = 0;
 
-    // 1. Wait until the results feed mounts AND at least one place card exists
-    while (attempts < 35) {
-      if (await checkPausedOrStopped(runId)) return null;
+    // 1. Wait until the results feed mounts with cards, OR Google Maps redirects directly to a single place
+    while (attempts < 40) {
+      if (await checkPausedOrStopped(runId, flowId)) return { mode: "STOPPED", feed: null };
+
       feed = getFeedElement();
       if (feed && getCardLinks(feed).length > 0) {
         break;
       }
+
+      // Single-result direct place page (no feed container)
+      if (
+        attempts >= 5 &&
+        !feed &&
+        window.location.href.includes("/maps/place/") &&
+        getDetailBusinessTitle() &&
+        hasDetailActionOrMetadata()
+      ) {
+        return { mode: "SINGLE_PLACE", feed: null };
+      }
+
       await sleep(700);
       attempts++;
     }
 
     if (!feed || getCardLinks(feed).length === 0) {
-      return feed;
+      if (window.location.href.includes("/maps/place/") && getDetailBusinessTitle()) {
+        return { mode: "SINGLE_PLACE", feed: null };
+      }
+      return { mode: "EMPTY", feed: null };
     }
 
     // 2. Wait for the initial batch of cards to settle & hydrate click handlers
     let prevCount = getCardLinks(feed).length;
     let stableTicks = 0;
     for (let i = 0; i < 8; i++) {
-      if (await checkPausedOrStopped(runId)) return null;
-      await sleep(500);
+      if (await checkPausedOrStopped(runId, flowId)) return { mode: "STOPPED", feed: null };
+      await sleep(450);
       feed = getFeedElement();
-      if (!feed) return null;
+      if (!feed) return { mode: "EMPTY", feed: null };
       const currentCount = getCardLinks(feed).length;
-      if (currentCount >= prevCount && currentCount === prevCount && currentCount > 0) {
+      if (currentCount === prevCount && currentCount > 0) {
         stableTicks++;
         if (stableTicks >= 2) break;
       } else {
@@ -133,204 +501,383 @@
       }
     }
 
-    // 3. Final hydration pause + ensure feed starts cleanly at the very top (card #1)
-    if (await checkPausedOrStopped(runId)) return null;
+    // 3. Ensure feed starts cleanly at card #1
+    if (await checkPausedOrStopped(runId, flowId)) return { mode: "STOPPED", feed: null };
     feed = getFeedElement();
     if (feed) {
       feed.scrollTop = 0;
     }
-    await sleep(1800);
-    return getFeedElement();
+    await sleep(1200);
+    return { mode: "FEED", feed: getFeedElement() };
   }
 
-  async function startScraperFlow(runId) {
+  /* ==========================================================================
+     Main Scraping Loop
+     ========================================================================== */
+
+  async function startScraperFlow(runId, flowId) {
     console.log("[Extractor] شروع پردازش برای:", activeKeyword);
+    const stopKeepAlive = openKeepAlivePort();
 
-    let feed = await waitForInitialFeedReady(runId);
+    try {
+      const init = await waitForInitialFeedReady(runId, flowId);
+      if (init.mode === "STOPPED") return;
 
-    if (!feed) {
-      console.warn("[Extractor] فید نتایج پیدا نشد.");
-      if (await checkPausedOrStopped(runId)) return;
-      chrome.runtime.sendMessage({ action: "KEYWORD_COMPLETED", runId })
-        .catch((error) => console.error("[Extractor] Could not report keyword completion:", error));
-      return;
-    }
-
-    const processedUrls = new Set();
-    const clickRetryCount = new Map();
-    const discoveredUrls = new Set();
-    let consecutiveFails = 0;
-
-    while (consecutiveFails < 6) {
-      if (await checkPausedOrStopped(runId)) return;
-
-      feed = getFeedElement();
-      if (!feed) break;
-
-      const cardLinks = getCardLinks(feed);
-      for (const link of cardLinks) {
-        const clean = (link.getAttribute("href") || "").split("?")[0];
-        if (clean) discoveredUrls.add(clean);
+      if (init.mode === "SINGLE_PLACE") {
+        await sleep(600);
+        if (await checkPausedOrStopped(runId, flowId)) return;
+        const singleLead = extractBusinessDetails(window.location.href, "", extractPlaceKey(window.location.href));
+        if (singleLead && singleLead.name) {
+          await saveLead(singleLead, 1);
+        }
+        if (await checkPausedOrStopped(runId, flowId)) return;
+        chrome.runtime
+          .sendMessage({ action: "KEYWORD_COMPLETED", runId })
+          .catch((error) => console.error("[Extractor] Could not report keyword completion:", error));
+        return;
       }
 
-      if (discoveredUrls.size > 0) {
-        chrome.storage.local.get("stats").then(({ stats = { totalFound: 0, totalProcessed: 0 } }) => {
-          if (discoveredUrls.size > (stats.totalFound || 0)) {
-            chrome.storage.local.set({
-              stats: { ...stats, totalFound: discoveredUrls.size }
-            }).catch(() => {});
+      let feed = init.feed;
+      if (!feed) {
+        console.warn("[Extractor] فید نتایج پیدا نشد.");
+        if (await checkPausedOrStopped(runId, flowId)) return;
+        chrome.runtime
+          .sendMessage({ action: "KEYWORD_COMPLETED", runId })
+          .catch((error) => console.error("[Extractor] Could not report keyword completion:", error));
+        return;
+      }
+
+      const processedKeys = new Set();
+      const clickRetryCount = new Map();
+      const discoveredKeys = new Set();
+      let lastReportedDiscovered = 0;
+      let consecutiveFails = 0;
+
+      while (consecutiveFails < 6) {
+        if (await checkPausedOrStopped(runId, flowId)) return;
+
+        feed = getFeedElement();
+        if (!feed) break;
+
+        const cardLinks = getCardLinks(feed);
+        for (const link of cardLinks) {
+          const key = extractPlaceKey(link.getAttribute("href") || "");
+          if (key) discoveredKeys.add(key);
+        }
+
+        if (discoveredKeys.size > lastReportedDiscovered) {
+          lastReportedDiscovered = discoveredKeys.size;
+          await updateDiscoveredCount(discoveredKeys.size);
+        }
+
+        let targetCard = null;
+        let targetHref = "";
+        let targetKey = "";
+
+        for (const link of cardLinks) {
+          const rawHref = link.getAttribute("href") || "";
+          const placeKey = extractPlaceKey(rawHref);
+          if (placeKey && !processedKeys.has(placeKey)) {
+            targetCard = link;
+            targetHref = rawHref.split("?")[0];
+            targetKey = placeKey;
+            break;
           }
-        }).catch(() => {});
-      }
-
-      let targetCard = null;
-      let targetHref = "";
-
-      for (const link of cardLinks) {
-        const rawHref = link.getAttribute("href") || "";
-        const cleanHref = rawHref.split("?")[0];
-        if (cleanHref && !processedUrls.has(cleanHref)) {
-          targetCard = link;
-          targetHref = cleanHref;
-          break;
         }
-      }
 
-      if (!targetCard) {
-        const prevHeight = feed.scrollHeight;
-        feed.scrollTop = feed.scrollHeight;
-        await sleep(2000);
-
-        const endIndicator = feed.querySelector("span.HlvSq, div.PbZDve");
-        if ((endIndicator && endIndicator.offsetParent !== null) || feed.scrollHeight === prevHeight) {
-          consecutiveFails++;
-        } else {
-          consecutiveFails = 0;
+        if (!targetCard) {
+          const scrollResult = await scrollFeedForMore(feed, processedKeys, runId, flowId);
+          if (scrollResult.stopped) return;
+          if (scrollResult.loadedMore) {
+            consecutiveFails = 0;
+          } else if (scrollResult.endReached) {
+            consecutiveFails += 3;
+          } else {
+            consecutiveFails++;
+          }
+          continue;
         }
-        continue;
-      }
 
-      consecutiveFails = 0;
+        consecutiveFails = 0;
 
-      // گرفتن مستقیم نام بیزینس از روی کارت
-      let cardName = targetCard.getAttribute("aria-label") || "";
-      if (!cardName) {
-        const container = targetCard.closest("div.Nv2PK") || targetCard.parentElement;
-        const nameNode = container ? container.querySelector(".qBF1Pd, .fontHeadlineSmall, span.OSrXXb") : null;
-        if (nameNode) cardName = nameNode.innerText.trim();
-      }
+        // Extract business name directly from card
+        let cardName = (targetCard.getAttribute("aria-label") || "").trim();
+        if (!cardName) {
+          const container = targetCard.closest("div.Nv2PK") || targetCard.parentElement;
+          const nameNode = container
+            ? container.querySelector(".qBF1Pd, .fontHeadlineSmall, span.OSrXXb")
+            : null;
+          if (nameNode) cardName = (nameNode.innerText || "").trim();
+        }
 
-      // رد کردن موارد تکراری بر اساس URL یا نام
-      const isDup = await isLeadDuplicate(targetHref, cardName);
-      if (isDup) {
-        processedUrls.add(targetHref);
-        console.log("[Extractor] رد کردن بیزینس تکراری:", cardName || targetHref);
-        continue;
-      }
+        // Pre-click duplicate check using canonical Place Key, URL, or Name
+        const isDup = await isLeadDuplicate(targetHref, cardName, targetKey);
+        if (isDup) {
+          processedKeys.add(targetKey);
+          console.log("[Extractor] رد کردن بیزینس تکراری:", cardName || targetKey);
+          continue;
+        }
 
-      const prevTitle = getDetailBusinessTitle();
-      const prevUrl = window.location.href;
+        // Snapshot current detail panel BEFORE clicking so we never read stale data
+        const prevH1Node = getActiveDetailHeadingElement();
+        const prevTitle = getDetailBusinessTitle();
+        const prevUrl = window.location.href;
+        const prevPlaceKey = extractPlaceKey(prevUrl);
+        const prevSig = prevTitle ? getDetailSignature() : { addr: "", phone: "", site: "" };
+        const expectTitleChange =
+          Boolean(prevTitle) && (!cardName || !titlesRoughlyMatch(prevTitle, cardName));
 
-      let loaded = false;
-      for (let clickAttempt = 0; clickAttempt < 2 && !loaded; clickAttempt++) {
-        if (await checkPausedOrStopped(runId)) return;
+        let loaded = false;
+        for (let clickAttempt = 0; clickAttempt < 2 && !loaded; clickAttempt++) {
+          if (await checkPausedOrStopped(runId, flowId)) return;
 
-        // Re-locate card on retry in case Maps re-rendered the feed DOM
-        let clickable = targetCard;
-        if (clickAttempt > 0 || !document.contains(clickable)) {
+          // Re-locate card in case Google Maps re-rendered/virtualized the feed DOM
+          let clickable = targetCard;
           const freshFeed = getFeedElement();
-          const freshLinks = getCardLinks(freshFeed);
-          const match = freshLinks.find(
-            (l) => (l.getAttribute("href") || "").split("?")[0] === targetHref
-          );
-          if (match) clickable = match;
+          if (clickAttempt > 0 || !document.contains(clickable)) {
+            const freshLinks = getCardLinks(freshFeed);
+            const match = freshLinks.find(
+              (l) => extractPlaceKey(l.getAttribute("href") || "") === targetKey
+            );
+            if (match) clickable = match;
+          }
+
+          if (!clickable || !document.contains(clickable)) break;
+
+          scrollCardIntoFeedView(freshFeed, clickable);
+          await sleep(clickAttempt === 0 ? 280 : 500);
+
+          if (await checkPausedOrStopped(runId, flowId)) return;
+          clickCardReliably(clickable, clickAttempt);
+
+          loaded = await waitForDetailPanel(runId, flowId, {
+            expectedName: cardName,
+            expectedHref: targetHref,
+            expectedPlaceKey: targetKey,
+            prevTitle,
+            prevUrl,
+            prevPlaceKey,
+            prevH1Node,
+            prevSig,
+            expectTitleChange
+          });
         }
 
-        if (!clickable) break;
+        if (loaded) {
+          if (await checkPausedOrStopped(runId, flowId)) return;
 
-        clickable.scrollIntoView({ behavior: "smooth", block: "center" });
-        await sleep(clickAttempt === 0 ? 600 : 900);
+          const leadData = extractBusinessDetails(targetHref, cardName, targetKey);
 
-        if (await checkPausedOrStopped(runId)) return;
-        clickable.click();
+          // Final anti-stale guard: if we expected a different business name than the previous panel
+          // and still extracted the previous business's exact title, DO NOT save a duplicate!
+          const extractedStalePrevious =
+            expectTitleChange &&
+            leadData &&
+            normalizeBusinessName(leadData.name) === normalizeBusinessName(prevTitle);
 
-        loaded = await waitForDetailPanel(runId, cardName, targetHref, prevTitle, prevUrl);
-      }
-
-      if (loaded) {
-        processedUrls.add(targetHref);
-        await sleep(1100);
-        if (await checkPausedOrStopped(runId)) return;
-        const leadData = extractBusinessDetails(targetHref, cardName);
-        if (leadData && leadData.name) {
-          await saveLead(leadData);
-          console.log("[Extractor] ذخیره شد:", leadData.name);
-        }
-      } else {
-        const tries = (clickRetryCount.get(targetHref) || 0) + 1;
-        clickRetryCount.set(targetHref, tries);
-        if (tries >= 2) {
-          processedUrls.add(targetHref);
-          console.warn("[Extractor] پنل جزئیات باز نشد، رد شد:", cardName || targetHref);
+          if (extractedStalePrevious) {
+            console.warn(
+              "[Extractor] پنل قبلی هنوز تغییر نکرده بود، از ذخیره تکراری جلوگیری شد:",
+              leadData.name
+            );
+            const tries = (clickRetryCount.get(targetKey) || 0) + 1;
+            clickRetryCount.set(targetKey, tries);
+            if (tries >= 2) {
+              processedKeys.add(targetKey);
+            } else {
+              await sleep(1200);
+            }
+          } else {
+            processedKeys.add(targetKey);
+            if (leadData && leadData.name) {
+              const saveRes = await saveLead(leadData, discoveredKeys.size);
+              if (saveRes.saved) {
+                console.log("[Extractor] ذخیره شد:", leadData.name);
+              } else {
+                console.log("[Extractor] تکراری در مرحله ذخیره رد شد:", leadData.name);
+              }
+            }
+          }
         } else {
-          // Give the page a moment before retrying this card
-          await sleep(1500);
+          const tries = (clickRetryCount.get(targetKey) || 0) + 1;
+          clickRetryCount.set(targetKey, tries);
+          if (tries >= 2) {
+            processedKeys.add(targetKey);
+            console.warn("[Extractor] پنل جزئیات باز نشد، رد شد:", cardName || targetKey);
+          } else {
+            await sleep(1200);
+          }
         }
+
+        await sleep(550 + Math.random() * 450);
       }
 
-      await sleep(900 + Math.random() * 500);
+      if (await checkPausedOrStopped(runId, flowId)) return;
+      console.log("[Extractor] کلمه کلیدی به پایان رسید:", activeKeyword);
+      chrome.runtime
+        .sendMessage({ action: "KEYWORD_COMPLETED", runId })
+        .catch((error) => console.error("[Extractor] Could not report keyword completion:", error));
+    } finally {
+      stopKeepAlive();
     }
-
-    if (await checkPausedOrStopped(runId)) return;
-    console.log("[Extractor] کلمه کلیدی به پایان رسید:", activeKeyword);
-    chrome.runtime.sendMessage({ action: "KEYWORD_COMPLETED", runId })
-      .catch((error) => console.error("[Extractor] Could not report keyword completion:", error));
   }
 
-  async function waitForDetailPanel(runId, expectedName = "", expectedHref = "", prevTitle = "", prevUrl = "") {
-    const normalizedExpected = expectedName.trim().toLowerCase();
-    const expectedSlug = expectedHref ? expectedHref.split("/maps/place/")[1]?.split("/")[0] || "" : "";
+  /* ==========================================================================
+     Stale-Proof Detail Panel Waiter & Settler
+     ========================================================================== */
+
+  async function waitForDetailPanel(runId, flowId, ctx) {
+    const {
+      expectedName = "",
+      expectedHref = "",
+      expectedPlaceKey = "",
+      prevTitle = "",
+      prevUrl = "",
+      prevPlaceKey = "",
+      prevH1Node = null,
+      prevSig = { addr: "", phone: "", site: "" },
+      expectTitleChange = false
+    } = ctx;
+
+    const prevTitleNorm = normalizeBusinessName(prevTitle);
+    const expectedSlug = expectedHref
+      ? expectedHref.split("/maps/place/")[1]?.split("/")[0] || ""
+      : "";
+
     let retries = 0;
+    const MAX_RETRIES = 36; // ~12.6s ceiling for slower Windows machines/networks
 
-    while (retries < 20) {
-      if (await checkPausedOrStopped(runId)) return false;
+    while (retries < MAX_RETRIES) {
+      if (await checkPausedOrStopped(runId, flowId)) return false;
 
-      const currentTitle = getDetailBusinessTitle();
+      const currentH1Node = getActiveDetailHeadingElement();
+      const currentTitle = currentH1Node
+        ? (currentH1Node.innerText || currentH1Node.textContent || "").trim()
+        : "";
+      const currentTitleNorm = normalizeBusinessName(currentTitle);
       const currentUrl = window.location.href;
-      const actionBtn = document.querySelector(
-        'button[data-value="Directions"], button[aria-label*="Directions"], button[aria-label*="مسیریابی"], button[data-item-id="address"], button[data-item-id^="phone:"]'
-      );
+      const currentPlaceKey = extractPlaceKey(currentUrl);
+      const panelRoot = getDetailPanelRoot();
 
-      const urlChanged = prevUrl && currentUrl !== prevUrl && currentUrl.includes("/place/");
-      const titleChanged = Boolean(currentTitle) && currentTitle !== prevTitle;
-      const titleMatchesExpected =
-        Boolean(normalizedExpected) &&
-        Boolean(currentTitle) &&
-        (currentTitle.toLowerCase().includes(normalizedExpected.slice(0, 12)) ||
-          normalizedExpected.includes(currentTitle.toLowerCase().slice(0, 12)));
-      const urlMatchesExpected =
-        Boolean(expectedSlug) && currentUrl.includes(expectedSlug);
+      const placeKeyMatchesExpected =
+        Boolean(expectedPlaceKey) && currentPlaceKey === expectedPlaceKey;
+      const urlSlugMatches = Boolean(expectedSlug) && currentUrl.includes(expectedSlug);
+      const urlChanged = Boolean(prevUrl) && currentUrl !== prevUrl && currentUrl.includes("/place/");
+      const titleChanged = Boolean(currentTitleNorm) && currentTitleNorm !== prevTitleNorm;
+      const titleMatchesExpected = Boolean(expectedName) && titlesRoughlyMatch(currentTitle, expectedName);
 
-      const panelReady = Boolean(currentTitle) && Boolean(actionBtn);
-      const transitioned =
-        !prevTitle || urlChanged || titleChanged || titleMatchesExpected || urlMatchesExpected;
+      // CRITICAL: Never accept a panel that STILL displays the previous business's H1
+      // when we clicked a card with a DIFFERENT name — even if window.location.href already updated!
+      const isStaleTitle = expectTitleChange && currentTitleNorm === prevTitleNorm;
 
-      if (panelReady && transitioned) {
-        return true;
+      let switched = false;
+      if (!prevTitleNorm) {
+        // First business opened in this session
+        switched =
+          Boolean(currentTitleNorm) &&
+          (titleMatchesExpected || placeKeyMatchesExpected || urlSlugMatches || retries >= 5);
+      } else if (expectTitleChange) {
+        // Switching to a differently named business
+        switched =
+          Boolean(currentTitleNorm) &&
+          !isStaleTitle &&
+          (titleMatchesExpected ||
+            (titleChanged && (placeKeyMatchesExpected || urlChanged || retries >= 4)));
+      } else {
+        // Rare case: switching between two branches with the EXACT same chain name
+        const sig = getDetailSignature(panelRoot);
+        const contentChanged =
+          (prevH1Node && currentH1Node && currentH1Node !== prevH1Node) ||
+          (Boolean(sig.addr) && sig.addr !== prevSig.addr) ||
+          (Boolean(sig.phone) && sig.phone !== prevSig.phone) ||
+          (Boolean(sig.site) && sig.site !== prevSig.site);
+
+        const placeSwitched =
+          placeKeyMatchesExpected ||
+          (Boolean(currentPlaceKey) && currentPlaceKey !== prevPlaceKey) ||
+          urlChanged;
+
+        switched = Boolean(currentTitleNorm) && placeSwitched && (contentChanged || retries >= 6);
       }
 
-      // If there's no action button yet after several checks, accept a clearly matched new H1
-      if (retries >= 10 && currentTitle && (titleChanged || titleMatchesExpected || urlMatchesExpected)) {
+      const panelReady = hasDetailActionOrMetadata(panelRoot);
+
+      if (switched && (panelReady || retries >= 16)) {
+        // Adaptive settle: allow phone/website/address rows to finish hydrating without blind 1.1s stalls
+        await waitForPanelMetadataSettle(runId, flowId, expectedPlaceKey, expectedName, expectTitleChange, prevTitleNorm);
         return true;
       }
 
       await sleep(350);
       retries++;
     }
+
     return false;
   }
 
-  function extractBusinessDetails(url, cardNameFallback) {
+  async function waitForPanelMetadataSettle(
+    runId,
+    flowId,
+    expectedPlaceKey,
+    expectedName,
+    expectTitleChange,
+    prevTitleNorm
+  ) {
+    let lastSig = "";
+    let stableCount = 0;
+
+    // Up to 5 short checks (~1.5s max; typically exits in ~500-750ms once metadata stabilizes)
+    for (let i = 0; i < 5; i++) {
+      await sleep(280);
+      if (await checkPausedOrStopped(runId, flowId)) return;
+
+      const root = getDetailPanelRoot();
+      const title = getDetailBusinessTitle();
+      if (expectTitleChange && normalizeBusinessName(title) === prevTitleNorm) {
+        // Still transitioning
+        stableCount = 0;
+        continue;
+      }
+
+      const sig = getDetailSignature(root);
+      const key = `${title}|${sig.addr}|${sig.phone}|${sig.site}`;
+      const hasCoreField = Boolean(sig.addr || sig.phone || sig.site);
+
+      if (key === lastSig && (hasCoreField || i >= 2)) {
+        stableCount++;
+        if (stableCount >= 2) break;
+      } else {
+        lastSig = key;
+        stableCount = 0;
+      }
+
+      // If URL caught up to expectedPlaceKey and title matches with core fields, one more tick is enough
+      if (
+        i >= 2 &&
+        hasCoreField &&
+        (!expectedPlaceKey || extractPlaceKey(window.location.href) === expectedPlaceKey) &&
+        (!expectedName || titlesRoughlyMatch(title, expectedName))
+      ) {
+        break;
+      }
+    }
+  }
+
+  /* ==========================================================================
+     Detail Extraction (Scoped to Active Visible Detail Panel)
+     ========================================================================== */
+
+  function extractBusinessDetails(url, cardNameFallback, expectedPlaceKey = "") {
+    const panelRoot = getDetailPanelRoot();
+    const currentUrl = window.location.href;
+    const currentUrlKey = extractPlaceKey(currentUrl);
+    const useCurrentUrl =
+      currentUrl.includes("/place/") &&
+      (!expectedPlaceKey || !currentUrlKey || currentUrlKey === expectedPlaceKey);
+
+    const resolvedMapsUrl = useCurrentUrl ? currentUrl : url;
+    const placeKey = expectedPlaceKey || extractPlaceKey(resolvedMapsUrl);
+
     const data = {
       name: "",
       category: "",
@@ -339,7 +886,8 @@
       address: "",
       city: "",
       country: "",
-      mapsUrl: window.location.href.includes("/place/") ? window.location.href : url,
+      mapsUrl: resolvedMapsUrl,
+      placeKey,
       rating: "",
       reviewsCount: "",
       openingHours: "",
@@ -348,30 +896,19 @@
       scrapedAt: new Date().toISOString()
     };
 
-    let businessName = "";
-    const detailH1 = document.querySelector("h1.DUwDvf, div.TIHn2 h1, div.lMbq3e h1");
-    if (detailH1 && detailH1.innerText) {
-      const h1Text = detailH1.innerText.trim();
-      const isSystem = /^(results\b|نتایج\b)/i.test(h1Text) ||
-                       h1Text.toLowerCase().includes("results for") ||
-                       h1Text.includes("نتایج برای");
-      if (!isSystem) {
-        businessName = h1Text;
-      }
-    }
-
+    let businessName = getDetailBusinessTitle();
     if (!businessName && cardNameFallback) {
       businessName = cardNameFallback.trim();
     }
     data.name = businessName;
 
-    const catBtn = document.querySelector('button[jsaction*="pane.rating.category"], button.DkEaL');
-    if (catBtn) data.category = catBtn.innerText.trim();
+    const catBtn = panelRoot.querySelector('button[jsaction*="pane.rating.category"], button.DkEaL');
+    if (catBtn) data.category = (catBtn.innerText || "").trim();
 
-    const ratingEl = document.querySelector('div.F7nice span[aria-hidden="true"]');
-    if (ratingEl) data.rating = ratingEl.innerText.trim();
+    const ratingEl = panelRoot.querySelector('div.F7nice span[aria-hidden="true"]');
+    if (ratingEl) data.rating = (ratingEl.innerText || "").trim();
 
-    const reviewsEl = document.querySelector(
+    const reviewsEl = panelRoot.querySelector(
       'div.F7nice span[aria-label*="reviews"], div.F7nice span[aria-label*="review"], div.F7nice span[aria-label*="نظر"]'
     );
     if (reviewsEl) {
@@ -379,14 +916,14 @@
       data.reviewsCount = match ? match[1].replace(/,/g, "") : "";
     }
 
-    data.phone = extractCleanPhoneNumber();
+    data.phone = extractCleanPhoneNumber(panelRoot);
 
-    const siteEl = document.querySelector(
+    const siteEl = panelRoot.querySelector(
       'a[data-item-id="authority"], a[aria-label*="Website:"], a[aria-label*="وب‌سایت:"]'
     );
-    if (siteEl) data.website = siteEl.href || siteEl.innerText.trim();
+    if (siteEl) data.website = siteEl.href || (siteEl.innerText || "").trim();
 
-    const addrEl = document.querySelector(
+    const addrEl = panelRoot.querySelector(
       'button[data-item-id="address"], button[aria-label*="Address:"], button[aria-label*="نشانی:"]'
     );
     if (addrEl) {
@@ -399,28 +936,40 @@
       }
     }
 
-    const hoursEl = document.querySelector('div[aria-label*="hours"], div[aria-label*="ساعت"], div.t39EBf');
-    if (hoursEl) data.openingHours = hoursEl.getAttribute("aria-label") || hoursEl.innerText.trim();
+    const hoursEl = panelRoot.querySelector(
+      'div[aria-label*="hours"], div[aria-label*="ساعت"], div.t39EBf'
+    );
+    if (hoursEl) {
+      data.openingHours = hoursEl.getAttribute("aria-label") || (hoursEl.innerText || "").trim();
+    }
 
-    const descEl = document.querySelector('div.PYvSYb, div[class*="editorialSummary"]');
-    if (descEl) data.description = descEl.innerText.trim();
+    const descEl = panelRoot.querySelector('div.PYvSYb, div[class*="editorialSummary"]');
+    if (descEl) data.description = (descEl.innerText || "").trim();
 
     return data;
   }
 
-  function extractCleanPhoneNumber() {
+  function extractCleanPhoneNumber(scope = document) {
     const invalidLabels = [
-      "send to phone", "send to your phone", "call", "phone", "copy phone number",
-      "ارسال به تلفن", "ارسال به گوشی", "تماس", "شماره تلفن", "کپی شماره"
+      "send to phone",
+      "send to your phone",
+      "call",
+      "phone",
+      "copy phone number",
+      "ارسال به تلفن",
+      "ارسال به گوشی",
+      "تماس",
+      "شماره تلفن",
+      "کپی شماره"
     ];
 
-    const telLink = document.querySelector('a[href^="tel:"]');
+    const telLink = scope.querySelector('a[href^="tel:"]');
     if (telLink) {
-      const num = telLink.getAttribute("href").replace(/^tel:/i, "").trim();
+      const num = (telLink.getAttribute("href") || "").replace(/^tel:/i, "").trim();
       if (isValidPhone(num)) return num;
     }
 
-    const candidates = document.querySelectorAll(
+    const candidates = scope.querySelectorAll(
       'button[data-item-id^="phone:"], button[aria-label*="Phone:"], button[aria-label*="phone:"], button[aria-label*="تلفن:"]'
     );
 
@@ -448,32 +997,92 @@
   }
 
   function isValidPhone(str) {
-    if (!str) return false;
-    const digits = str.replace(/\D/g, "");
-    return digits.length >= 7 && digits.length <= 16;
+    return Boolean(normalizePhoneDigits(str));
   }
 
-  async function isLeadDuplicate(rawUrl, name = "") {
-    if (!rawUrl && !name) return false;
-    const cleanUrl = rawUrl ? rawUrl.split("?")[0] : "";
-    const cleanName = (name || "").trim().toLowerCase();
+  /* ==========================================================================
+     Atomic, Serialized Deduplication & Storage Writes
+     ========================================================================== */
+
+  function isSameLeadRecord(existing, candidate) {
+    const existingPlaceKey = existing.placeKey || extractPlaceKey(existing.mapsUrl || "");
+    const candidatePlaceKey = candidate.placeKey || extractPlaceKey(candidate.mapsUrl || "");
+    if (existingPlaceKey && candidatePlaceKey && existingPlaceKey === candidatePlaceKey) {
+      return true;
+    }
+
+    const existingCanonUrl = normalizeCanonicalMapsUrl(existing.mapsUrl || "");
+    const candidateCanonUrl = normalizeCanonicalMapsUrl(candidate.mapsUrl || "");
+    if (existingCanonUrl && candidateCanonUrl && existingCanonUrl === candidateCanonUrl) {
+      return true;
+    }
+
+    const existingName = normalizeBusinessName(existing.name || "");
+    const candidateName = normalizeBusinessName(candidate.name || "");
+    if (existingName && candidateName && existingName === candidateName) {
+      // If both have distinct non-empty addresses AND distinct feature IDs, allow multi-branch listings;
+      // otherwise treat identical business names as duplicates.
+      const existingAddr = normalizeBusinessName(existing.address || "");
+      const candidateAddr = normalizeBusinessName(candidate.address || "");
+      const distinctKnownBranches =
+        Boolean(existingPlaceKey && candidatePlaceKey && existingPlaceKey !== candidatePlaceKey) &&
+        Boolean(existingAddr && candidateAddr && existingAddr !== candidateAddr);
+      if (!distinctKnownBranches) {
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  async function isLeadDuplicate(rawUrl, name = "", placeKey = "") {
+    if (!rawUrl && !name && !placeKey) return false;
+    const candidate = {
+      mapsUrl: rawUrl || "",
+      placeKey: placeKey || extractPlaceKey(rawUrl || ""),
+      name: name || "",
+      address: ""
+    };
 
     const { leads = [] } = await chrome.storage.local.get("leads");
-    return leads.some((lead) => {
-      const existingUrl = (lead.mapsUrl || "").split("?")[0];
-      const urlMatch = cleanUrl && existingUrl && cleanUrl === existingUrl;
-      const nameMatch = cleanName && lead.name && cleanName === lead.name.trim().toLowerCase();
-      return urlMatch || nameMatch;
+    return leads.some((existing) => isSameLeadRecord(existing, candidate));
+  }
+
+  function enqueueStorageWrite(task) {
+    const next = storageWriteQueue.then(task, task);
+    storageWriteQueue = next.catch(() => {});
+    return next;
+  }
+
+  function updateDiscoveredCount(discoveredCount) {
+    return enqueueStorageWrite(async () => {
+      const { stats = { totalFound: 0, totalProcessed: 0 } } =
+        await chrome.storage.local.get("stats");
+      if (discoveredCount > (stats.totalFound || 0)) {
+        await chrome.storage.local.set({
+          stats: { ...stats, totalFound: discoveredCount }
+        });
+      }
     });
   }
 
-  async function saveLead(lead) {
-    const { leads = [] } = await chrome.storage.local.get("leads");
-    leads.push(lead);
-    await chrome.storage.local.set({ leads });
+  function saveLead(lead, discoveredCount = 0) {
+    return enqueueStorageWrite(async () => {
+      const { leads = [], stats = { totalFound: 0, totalProcessed: 0 } } =
+        await chrome.storage.local.get(["leads", "stats"]);
 
-    const { stats = { totalFound: 0, totalProcessed: 0 } } = await chrome.storage.local.get("stats");
-    stats.totalProcessed = leads.length;
-    await chrome.storage.local.set({ stats });
+      if (leads.some((existing) => isSameLeadRecord(existing, lead))) {
+        return { saved: false, duplicate: true };
+      }
+
+      leads.push(lead);
+      const nextStats = {
+        totalFound: Math.max(stats.totalFound || 0, discoveredCount, leads.length),
+        totalProcessed: leads.length
+      };
+
+      await chrome.storage.local.set({ leads, stats: nextStats });
+      return { saved: true, duplicate: false };
+    });
   }
 })();
