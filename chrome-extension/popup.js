@@ -1458,7 +1458,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     );
 
     const endpoint = `${parsed.baseUrl}/api/extension/sync`;
-    const manifestVersion = chrome.runtime?.getManifest?.()?.version || "1.4.7";
+    const manifestVersion = chrome.runtime?.getManifest?.()?.version || "1.4.8";
     const campaignName =
       (cloudConfig.campaignName || "").trim() ||
       (keywords[0] || "").trim() ||
