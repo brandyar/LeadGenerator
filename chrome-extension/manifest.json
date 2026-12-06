@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "MegaLead — Google Maps Lead Finder & CRM Sync",
-  "version": "1.4.8",
+  "version": "1.4.9",
   "description": "Extract public local business leads from Google Maps, enrich official websites for emails, socials & contact forms, and sync directly to MegaLead Cloud.",
   "permissions": [
     "storage",

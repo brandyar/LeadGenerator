@@ -1,8 +1,8 @@
 /**
  * Google Maps Lead Extractor - Robust In-Tab Content Script
  * Cross-platform (macOS + Windows) hardened with canonical Place ID deduplication,
- * stale-panel guards, multi-strategy card clicking, incremental scrolling,
- * and narrow-viewport Back-to-Results recovery.
+ * stale-panel guards, occlusion-aware scrolling, clean 4-stage clicking,
+ * defer-and-retry recovery, and narrow-viewport Back-to-Results recovery.
  */
 
 (function () {
@@ -85,37 +85,41 @@
    * - Feed card hrefs (without /@lat,lng,zoom/)
    * - Address bar URLs (with /@lat,lng,zoom/)
    * - Sponsored/Ad cards vs organic cards for the same business
-   * all resolve to the EXACT same strong place key, while distinct branches
-   * with the same name always keep distinct keys.
+   * - URLs with encoded %3A or literal % characters in Persian/non-ASCII names
+   * all resolve reliably to the same strong place key.
    */
   function extractPlaceKey(rawUrl) {
     if (!rawUrl || typeof rawUrl !== "string") return "";
-    const decoded = safeDecode(rawUrl.trim());
+    const trimmed = rawUrl.trim();
+    const decoded = safeDecode(trimmed);
+    const sources = decoded === trimmed ? [trimmed] : [decoded, trimmed];
 
-    const hexFeatureMatch = decoded.match(/!1s(0x[0-9a-f]+:0x[0-9a-f]+)/i);
-    if (hexFeatureMatch) {
-      return `fid:${hexFeatureMatch[1].toLowerCase()}`;
+    for (const src of sources) {
+      const hexFeatureMatch = src.match(/!1s(0x[0-9a-f]+(?::|%3a)0x[0-9a-f]+)/i);
+      if (hexFeatureMatch) {
+        return `fid:${hexFeatureMatch[1].replace(/%3a/i, ":").toLowerCase()}`;
+      }
+
+      const chijMatch = src.match(/!(?:1|19)s(ChIJ[A-Za-z0-9_-]+)/);
+      if (chijMatch) {
+        return `pid:${chijMatch[1]}`;
+      }
+
+      const ftidMatch = src.match(/[?&]ftid=(0x[0-9a-f]+(?::|%3a)0x[0-9a-f]+)/i);
+      if (ftidMatch) {
+        return `fid:${ftidMatch[1].replace(/%3a/i, ":").toLowerCase()}`;
+      }
+
+      const cidMatch = src.match(/[?&]cid=(\d+)/i);
+      if (cidMatch) {
+        return `cid:${cidMatch[1]}`;
+      }
     }
 
-    const chijMatch = decoded.match(/!1s(ChIJ[A-Za-z0-9_-]+)/);
-    if (chijMatch) {
-      return `pid:${chijMatch[1]}`;
-    }
-
-    const ftidMatch = decoded.match(/[?&]ftid=(0x[0-9a-f]+:0x[0-9a-f]+)/i);
-    if (ftidMatch) {
-      return `fid:${ftidMatch[1].toLowerCase()}`;
-    }
-
-    const cidMatch = decoded.match(/[?&]cid=(\d+)/i);
-    if (cidMatch) {
-      return `cid:${cidMatch[1]}`;
-    }
-
-    // Fallback: include rounded coordinates when present so two same-name branches don't collide
-    const coordMatch = decoded.match(/!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/) ||
+    const coordMatch =
+      decoded.match(/!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/) ||
       decoded.match(/@(-?\d+\.\d+),(-?\d+\.\d+)/);
-    const canonicalUrl = normalizeCanonicalMapsUrl(rawUrl);
+    const canonicalUrl = normalizeCanonicalMapsUrl(trimmed);
     if (canonicalUrl && coordMatch) {
       const lat = Number(coordMatch[1]).toFixed(4);
       const lng = Number(coordMatch[2]).toFixed(4);
@@ -151,8 +155,6 @@
     if (!na || !nb) return false;
     if (na === nb) return true;
 
-    // Only match partial containment when the shorter string is substantial
-    // (prevents false matches like "Dr. Smith" matching "Dr. Jones" or "Cafe A" matching "Cafe B")
     const shorter = na.length <= nb.length ? na : nb;
     const longer = na.length <= nb.length ? nb : na;
     if (shorter.length >= 6 && longer.includes(shorter)) {
@@ -228,8 +230,21 @@
   }
 
   function getFeedElement() {
+    const feeds = Array.from(document.querySelectorAll('div[role="feed"]'));
+    if (feeds.length > 0) {
+      // Prefer the search results feed (has aria-label or contains place card links)
+      const preferred = feeds.find((f) => {
+        const label = (f.getAttribute("aria-label") || "").toLowerCase();
+        return (
+          label.includes("results") ||
+          label.includes("نتایج") ||
+          Boolean(f.querySelector("a.hfpxzc, div.Nv2PK"))
+        );
+      });
+      return preferred || feeds[0];
+    }
+
     return (
-      document.querySelector('div[role="feed"]') ||
       document.querySelector('div[aria-label^="Results for"]') ||
       document.querySelector('div[aria-label*="نتایج برای"]') ||
       document.querySelector('div.m6QErb.DxyBCb[aria-label]') ||
@@ -245,61 +260,25 @@
     return allowsScroll && el.scrollHeight > el.clientHeight + 4;
   }
 
-  /**
-   * Finds the ACTUAL scrollable container for the results feed (important when
-   * Google Maps wraps div[role="feed"] inside or around a scrollable .m6QErb.DxyBCb).
-   */
   function getScrollableFeedContainer(feed) {
     if (!feed) return null;
     if (isScrollableElement(feed)) return feed;
 
-    // Check scrollable ancestors (up to 4 levels)
     let cur = feed.parentElement;
     for (let i = 0; i < 4 && cur; i++) {
       if (isScrollableElement(cur)) return cur;
       cur = cur.parentElement;
     }
 
-    // Check scrollable descendants
     const inner = feed.querySelector("div.m6QErb.DxyBCb, div.m6QErb");
     if (isScrollableElement(inner)) return inner;
 
     return feed;
   }
 
-  function getCardLinks(feed) {
-    if (!feed) return [];
-    const rawLinks = Array.from(
-      feed.querySelectorAll('a.hfpxzc, div.Nv2PK a[href*="/maps/place/"], a[href*="/maps/place/"]')
-    );
-
-    const seenCards = new Set();
-    const seenKeys = new Set();
-    const result = [];
-
-    for (const link of rawLinks) {
-      const href = link.getAttribute("href") || "";
-      if (!href || !href.includes("/maps/place/")) continue;
-
-      // Ignore auxiliary photo/review sub-links if we already captured the main card link
-      const cardContainer = link.closest("div.Nv2PK") || link.closest('div[jsaction*="mouseover:pane"]');
-      if (cardContainer && seenCards.has(cardContainer)) continue;
-
-      const key = extractPlaceKey(href);
-      if (!key) continue;
-      if (seenKeys.has(key) && !link.classList.contains("hfpxzc")) continue;
-
-      if (cardContainer) seenCards.add(cardContainer);
-      seenKeys.add(key);
-      result.push(link);
-    }
-
-    return result;
-  }
-
-  function extractCardName(cardLink) {
-    if (!cardLink) return "";
-    const container = cardLink.closest("div.Nv2PK") || cardLink.parentElement;
+  function extractCardName(cardEl) {
+    if (!cardEl) return "";
+    const container = cardEl.closest("div.Nv2PK, div[role='article']") || cardEl.parentElement;
     if (container) {
       const nameNode = container.querySelector(
         ".qBF1Pd, .fontHeadlineSmall, span.OSrXXb, div.NrDZNb"
@@ -310,8 +289,84 @@
       }
     }
 
-    const aria = (cardLink.getAttribute("aria-label") || "").trim();
+    const aria = (cardEl.getAttribute("aria-label") || "").trim();
     return aria.replace(/\s*[·•]\s*(Visited link|Sponsored|تبلیغ).*$/i, "").trim();
+  }
+
+  /**
+   * Returns a normalized list of ALL business cards in the results feed,
+   * including organic cards, Sponsored/Ad cards, and special/hotel cards
+   * even when Google omits "/maps/place/" from the card anchor's href.
+   */
+  function getFeedCards(feed) {
+    if (!feed) return [];
+
+    const cards = [];
+    const seenContainers = new Set();
+    const seenKeys = new Set();
+
+    const addCandidate = (clickable, container) => {
+      if (!clickable) return;
+
+      // Only treat `container` as per-card if it does not wrap multiple separate cards
+      const validContainer =
+        container && container.querySelectorAll("a.hfpxzc").length <= 1 ? container : null;
+
+      if (validContainer && seenContainers.has(validContainer)) return;
+
+      const rawHref = (clickable.getAttribute("href") || "").trim();
+      const cardName = extractCardName(clickable);
+      let key = "";
+
+      if (rawHref && rawHref.includes("/maps/place/")) {
+        key = extractPlaceKey(rawHref);
+      } else if (rawHref) {
+        const placeKey = extractPlaceKey(rawHref);
+        key = isStrongPlaceKey(placeKey) ? placeKey : `ad:${normalizeBusinessName(cardName) || rawHref.slice(0, 120)}`;
+      } else if (cardName) {
+        key = `card:${normalizeBusinessName(cardName)}`;
+      }
+
+      if (!key) return;
+      if (seenKeys.has(key)) return;
+
+      if (validContainer) seenContainers.add(validContainer);
+      seenKeys.add(key);
+
+      cards.push({
+        element: clickable,
+        container: validContainer || clickable.closest("div.Nv2PK") || clickable.parentElement,
+        href: rawHref ? rawHref.split("?")[0] : "",
+        key,
+        name: cardName
+      });
+    };
+
+    // Pass 1: Standard card containers (catches ALL cards in exact visual top-to-bottom order)
+    const cardContainers = Array.from(feed.querySelectorAll('div.Nv2PK, div[role="article"]'));
+    for (const container of cardContainers) {
+      const anchor =
+        container.querySelector("a.hfpxzc") ||
+        container.querySelector('a[href*="/maps/place/"]');
+      if (anchor) {
+        addCandidate(anchor, container);
+      } else {
+        // Fallback for rare cards without an <a> anchor (click title or container)
+        const titleNode = container.querySelector(".qBF1Pd, .fontHeadlineSmall, div.NrDZNb");
+        if (titleNode) {
+          addCandidate(titleNode, container);
+        }
+      }
+    }
+
+    // Pass 2: Any stray place links in the feed outside div.Nv2PK (guards against Google class renames)
+    const extraLinks = Array.from(feed.querySelectorAll('a.hfpxzc, a[href*="/maps/place/"]'));
+    for (const link of extraLinks) {
+      const container = link.closest('div.Nv2PK, div[role="article"]');
+      addCandidate(link, container);
+    }
+
+    return cards;
   }
 
   function isSystemHeading(text) {
@@ -325,32 +380,45 @@
     );
   }
 
+  /**
+   * Finds the currently visible business heading in the detail panel.
+   * Prioritizes Google Maps' primary detail heading selectors before general fallbacks,
+   * and NEVER falsely ignores detail panels that contain nested Directory/Reviews feeds.
+   */
   function getActiveDetailHeadingElement() {
-    const candidates = Array.from(
-      document.querySelectorAll('h1.DUwDvf, h1.lfPIob, div.TIHn2 h1, div.lMbq3e h1, div[role="main"] h1')
-    );
-    const seen = new Set();
-    let fallback = null;
+    const resultsFeed = getFeedElement();
 
-    for (let i = candidates.length - 1; i >= 0; i--) {
-      const el = candidates[i];
-      if (seen.has(el)) continue;
-      seen.add(el);
+    const pickFromSelector = (selector) => {
+      const nodes = Array.from(document.querySelectorAll(selector));
+      let hiddenFallback = null;
 
-      const text = (el.innerText || el.textContent || "").trim();
-      if (!text || isSystemHeading(text)) continue;
+      for (let i = nodes.length - 1; i >= 0; i--) {
+        const el = nodes[i];
+        const text = (el.innerText || el.textContent || "").trim();
+        if (!text || isSystemHeading(text)) continue;
 
-      const main = el.closest('div[role="main"]');
-      const insideFeedOnly = main && main.querySelector('div[role="feed"]');
-      if (insideFeedOnly) continue;
+        // Ignore headings that live inside the search results feed itself
+        if (resultsFeed && resultsFeed.contains(el)) continue;
 
-      if (isElementVisible(el)) {
-        return el;
+        const main = el.closest('div[role="main"]');
+        if (main && resultsFeed && main.contains(resultsFeed)) {
+          // This heading belongs to the search results sidebar (e.g. "Results"), not the detail panel
+          continue;
+        }
+
+        if (isElementVisible(el)) {
+          return el;
+        }
+        if (!hiddenFallback) hiddenFallback = el;
       }
-      if (!fallback) fallback = el;
-    }
 
-    return fallback;
+      return hiddenFallback;
+    };
+
+    return (
+      pickFromSelector("h1.DUwDvf, h1.lfPIob, div.TIHn2 h1, div.lMbq3e h1") ||
+      pickFromSelector('div[role="main"] h1')
+    );
   }
 
   function getDetailBusinessTitle() {
@@ -360,14 +428,17 @@
   }
 
   function getDetailPanelRoot() {
+    const resultsFeed = getFeedElement();
     const detailH1 = getActiveDetailHeadingElement();
     if (detailH1) {
       const main = detailH1.closest('div[role="main"]');
-      if (main && !main.querySelector('div[role="feed"]')) {
+      if (main && (!resultsFeed || !main.contains(resultsFeed))) {
         return main;
       }
       const pane = detailH1.closest("div.bJzME, div.m6QErb");
-      if (pane) return pane;
+      if (pane && (!resultsFeed || !pane.contains(resultsFeed))) {
+        return pane;
+      }
     }
     return document;
   }
@@ -429,11 +500,6 @@
     return false;
   }
 
-  /**
-   * On narrow viewports (e.g., Windows laptops with Chrome Side Panel open),
-   * clicking a card can temporarily replace the results feed with the detail panel.
-   * This restores the feed via Google Maps' Back button so we never stop early.
-   */
   async function recoverFeedIfHidden(runId, flowId) {
     let feed = getFeedElement();
     if (feed && isElementVisible(feed)) return feed;
@@ -454,7 +520,7 @@
         await sleep(300);
         if (await checkPausedOrStopped(runId, flowId)) return null;
         feed = getFeedElement();
-        if (feed && isElementVisible(feed) && getCardLinks(feed).length > 0) {
+        if (feed && isElementVisible(feed) && getFeedCards(feed).length > 0) {
           return feed;
         }
       }
@@ -463,20 +529,73 @@
     return getFeedElement();
   }
 
+  /**
+   * Safely closes ONLY the business detail panel (never the search box) when
+   * Google Maps' SPA router stalls transitioning directly between two places.
+   */
+  async function closeActiveDetailPanelSafely() {
+    const panelRoot = getDetailPanelRoot();
+    if (!panelRoot || panelRoot === document) return false;
+    if (panelRoot.querySelector("input#searchboxinput")) return false;
+
+    const closeBtn = panelRoot.querySelector(
+      [
+        'button[aria-label="Close"]',
+        'button[aria-label="بستن"]',
+        'button[jsaction*="close"]'
+      ].join(", ")
+    );
+    if (closeBtn && isElementVisible(closeBtn)) {
+      closeBtn.click();
+      await sleep(500);
+      return true;
+    }
+    return false;
+  }
+
   /* ==========================================================================
-     Deterministic Scrolling & Multi-Strategy Clicking (Windows + macOS Safe)
+     Occlusion-Aware Scrolling & Clean 4-Strategy Clicking
      ========================================================================== */
 
-  function scrollCardIntoFeedView(feed, clickable, offsetNudge = 0) {
+  function isCardPointUncovered(clickable, container) {
+    try {
+      const rect = clickable.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return false;
+      const cx = Math.round(rect.left + Math.min(40, rect.width / 2));
+      const cy = Math.round(rect.top + rect.height / 2);
+      if (cx < 0 || cy < 0 || cx >= window.innerWidth || cy >= window.innerHeight) {
+        return false;
+      }
+      const hit = document.elementFromPoint(cx, cy);
+      if (!hit) return false;
+      return (
+        hit === clickable ||
+        clickable.contains(hit) ||
+        (container && container.contains(hit))
+      );
+    } catch {
+      return true;
+    }
+  }
+
+  function scrollCardIntoFeedView(feed, clickable, container, offsetNudge = 0) {
     const scrollEl = getScrollableFeedContainer(feed);
     try {
       if (scrollEl && scrollEl.contains(clickable)) {
         const containerRect = scrollEl.getBoundingClientRect();
         const cardRect = clickable.getBoundingClientRect();
-        // Keep card comfortably below sticky search/filter bars (~96px safety margin)
-        const idealOffset = Math.max(96, (containerRect.height - cardRect.height) / 2);
-        const targetTop = scrollEl.scrollTop + (cardRect.top - containerRect.top) - idealOffset + offsetNudge;
+        const idealOffset = Math.max(120, (containerRect.height - cardRect.height) / 2);
+        const targetTop =
+          scrollEl.scrollTop + (cardRect.top - containerRect.top) - idealOffset + offsetNudge;
         scrollEl.scrollTop = Math.max(0, targetTop);
+
+        // If a sticky search/filter header still covers the card on compact Windows viewports, nudge it clear
+        if (!isCardPointUncovered(clickable, container)) {
+          scrollEl.scrollTop = Math.max(0, scrollEl.scrollTop - 130);
+        }
+        if (!isCardPointUncovered(clickable, container)) {
+          scrollEl.scrollTop = scrollEl.scrollTop + 220;
+        }
         return;
       }
     } catch {
@@ -490,10 +609,10 @@
     }
   }
 
-  function dispatchFullClickSequence(target) {
+  function dispatchSingleFullClick(target) {
     const rect = target.getBoundingClientRect();
-    const clientX = Math.round(rect.left + Math.max(4, Math.min(rect.width / 2, rect.width - 4)));
-    const clientY = Math.round(rect.top + Math.max(4, Math.min(rect.height / 2, rect.height - 4)));
+    const clientX = Math.round(rect.left + Math.max(8, Math.min(40, rect.width / 2)));
+    const clientY = Math.round(rect.top + Math.max(8, Math.min(rect.height / 2, rect.height - 8)));
     const opts = { bubbles: true, cancelable: true, view: window, clientX, clientY, button: 0 };
 
     try {
@@ -507,10 +626,14 @@
     }
   }
 
-  function clickCardReliably(clickable, attempt) {
-    const container = clickable.closest("div.Nv2PK") || clickable.parentElement;
-    const titleNode = container
-      ? container.querySelector(".qBF1Pd, .fontHeadlineSmall, div.NrDZNb")
+  /**
+   * Fires ONE clean click per attempt (never firing conflicting double clicks
+   * in the same tick, which can cancel Google Maps' SPA router transitions).
+   */
+  function clickCardReliably(clickable, container, attempt) {
+    const cardBox = container || clickable.closest("div.Nv2PK, div[role='article']") || clickable.parentElement;
+    const titleNode = cardBox
+      ? cardBox.querySelector(".qBF1Pd, .fontHeadlineSmall, div.NrDZNb")
       : null;
 
     try {
@@ -525,36 +648,20 @@
     }
 
     if (attempt === 1) {
-      // Strategy 2: full pointer + mouse click on the link, and if title node is visible, click it too
-      dispatchFullClickSequence(clickable);
-      if (titleNode && isElementVisible(titleNode) && titleNode !== clickable) {
-        try {
-          titleNode.click();
-        } catch {
-          // Ignore
-        }
-      }
+      dispatchSingleFullClick(clickable);
       return;
     }
 
-    // Strategy 3: click the visible card container / title + Enter keypress fallback on the anchor
-    const fallbackTarget = (titleNode && isElementVisible(titleNode)) ? titleNode : (container || clickable);
-    dispatchFullClickSequence(fallbackTarget);
-    try {
-      clickable.focus({ preventScroll: true });
-      clickable.dispatchEvent(
-        new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, bubbles: true })
-      );
-      clickable.click();
-    } catch {
-      // Ignore
+    if (attempt === 2) {
+      const target = titleNode && isElementVisible(titleNode) ? titleNode : cardBox || clickable;
+      dispatchSingleFullClick(target);
+      return;
     }
+
+    // Attempt 3 (after detail panel was cleanly closed): direct anchor click
+    clickable.click();
   }
 
-  /**
-   * Scrolls the feed incrementally (~75% of viewport per step) so Google Maps
-   * never skips intermediate lazy-loaded batches or virtualizes past unprocessed cards.
-   */
   async function scrollFeedForMore(feed, processedKeys, runId, flowId) {
     const scrollEl = getScrollableFeedContainer(feed);
     if (!scrollEl) return { stopped: false, loadedMore: false, endReached: true };
@@ -572,14 +679,10 @@
     };
 
     const hasUnprocessedNow = (liveFeed) => {
-      const links = getCardLinks(liveFeed);
-      return links.some((l) => {
-        const key = extractPlaceKey(l.getAttribute("href") || "");
-        return key && !processedKeys.has(key);
-      });
+      return getFeedCards(liveFeed).some((c) => !processedKeys.has(c.key));
     };
 
-    // Step 1: If we are not yet near the bottom, advance incrementally instead of jumping straight to the end
+    // Step 1: Advance incrementally (~75% of viewport) before jumping to the bottom
     const maxScrollTop = Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight);
     if (scrollEl.scrollTop < maxScrollTop - 80) {
       const step = Math.max(360, Math.round(scrollEl.clientHeight * 0.75));
@@ -598,7 +701,6 @@
     scrollEl.scrollTop = scrollEl.scrollHeight;
     triggerScrollEvents(scrollEl);
 
-    // Poll up to ~4.2s (returns immediately once new cards arrive)
     for (let tick = 0; tick < 12; tick++) {
       await sleep(350);
       if (await checkPausedOrStopped(runId, flowId)) return { stopped: true, loadedMore: false };
@@ -616,7 +718,6 @@
         return { stopped: false, loadedMore: false, endReached: true };
       }
 
-      // Mid-wait nudge: scroll up slightly then back to bottom to wake up IntersectionObserver on Windows
       if (tick === 4 || tick === 8) {
         liveScrollEl.scrollTop = Math.max(0, liveScrollEl.scrollHeight - 280);
         triggerScrollEvents(liveScrollEl);
@@ -643,16 +744,14 @@
     let feed = null;
     let attempts = 0;
 
-    // 1. Wait until the results feed mounts with cards, OR Google Maps redirects directly to a single place
     while (attempts < 40) {
       if (await checkPausedOrStopped(runId, flowId)) return { mode: "STOPPED", feed: null };
 
       feed = getFeedElement();
-      if (feed && getCardLinks(feed).length > 0) {
+      if (feed && getFeedCards(feed).length > 0) {
         break;
       }
 
-      // Single-result direct place page (no feed container)
       if (
         attempts >= 5 &&
         !feed &&
@@ -667,22 +766,21 @@
       attempts++;
     }
 
-    if (!feed || getCardLinks(feed).length === 0) {
+    if (!feed || getFeedCards(feed).length === 0) {
       if (window.location.href.includes("/maps/place/") && getDetailBusinessTitle()) {
         return { mode: "SINGLE_PLACE", feed: null };
       }
       return { mode: "EMPTY", feed: null };
     }
 
-    // 2. Wait for the initial batch of cards to settle & hydrate click handlers
-    let prevCount = getCardLinks(feed).length;
+    let prevCount = getFeedCards(feed).length;
     let stableTicks = 0;
     for (let i = 0; i < 8; i++) {
       if (await checkPausedOrStopped(runId, flowId)) return { mode: "STOPPED", feed: null };
       await sleep(450);
       feed = getFeedElement();
       if (!feed) return { mode: "EMPTY", feed: null };
-      const currentCount = getCardLinks(feed).length;
+      const currentCount = getFeedCards(feed).length;
       if (currentCount === prevCount && currentCount > 0) {
         stableTicks++;
         if (stableTicks >= 2) break;
@@ -692,7 +790,6 @@
       }
     }
 
-    // 3. Ensure feed starts cleanly at card #1
     if (await checkPausedOrStopped(runId, flowId)) return { mode: "STOPPED", feed: null };
     feed = getFeedElement();
     const scrollEl = getScrollableFeedContainer(feed);
@@ -704,7 +801,7 @@
   }
 
   /* ==========================================================================
-     Main Scraping Loop
+     Main Scraping Loop (With Defer-and-Retry Pass so No Card Gets Skipped)
      ========================================================================== */
 
   async function startScraperFlow(runId, flowId) {
@@ -744,21 +841,25 @@
       }
 
       const processedKeys = new Set();
-      const clickRetryCount = new Map();
+      const roundRetryCount = new Map();
+      // Temporarily cooldown a stuck card for 1 step so the next card can reset Maps' SPA router,
+      // then immediately retry the deferred card!
+      const cooldownUntilStep = new Map();
       const discoveredKeys = new Set();
+      let loopStep = 0;
       let lastReportedDiscovered = 0;
       let consecutiveFails = 0;
 
       while (consecutiveFails < 6) {
         if (await checkPausedOrStopped(runId, flowId)) return;
+        loopStep++;
 
         feed = await recoverFeedIfHidden(runId, flowId);
         if (!feed) break;
 
-        const cardLinks = getCardLinks(feed);
-        for (const link of cardLinks) {
-          const key = extractPlaceKey(link.getAttribute("href") || "");
-          if (key) discoveredKeys.add(key);
+        const feedCards = getFeedCards(feed);
+        for (const card of feedCards) {
+          discoveredKeys.add(card.key);
         }
 
         if (discoveredKeys.size > lastReportedDiscovered) {
@@ -766,33 +867,31 @@
           await updateDiscoveredCount(discoveredKeys.size);
         }
 
-        let targetCard = null;
-        let targetHref = "";
-        let targetKey = "";
-
-        for (const link of cardLinks) {
-          const rawHref = link.getAttribute("href") || "";
-          const placeKey = extractPlaceKey(rawHref);
-          if (placeKey && !processedKeys.has(placeKey)) {
-            targetCard = link;
-            targetHref = rawHref.split("?")[0];
-            targetKey = placeKey;
+        // Prefer the topmost unprocessed card whose cooldown has elapsed;
+        // if ONLY cooled-down cards remain, pick the first one right away
+        let targetCardObj = null;
+        let cooledFallback = null;
+        for (const card of feedCards) {
+          if (processedKeys.has(card.key)) continue;
+          const waitUntil = cooldownUntilStep.get(card.key) || 0;
+          if (loopStep >= waitUntil) {
+            targetCardObj = card;
             break;
           }
+          if (!cooledFallback) cooledFallback = card;
+        }
+        if (!targetCardObj && cooledFallback) {
+          targetCardObj = cooledFallback;
         }
 
-        if (!targetCard) {
+        if (!targetCardObj) {
           const scrollResult = await scrollFeedForMore(feed, processedKeys, runId, flowId);
           if (scrollResult.stopped) return;
           if (scrollResult.loadedMore) {
             consecutiveFails = 0;
           } else if (scrollResult.endReached) {
-            // Double-check one last time that no unprocessed cards remain in the DOM before exiting
             const checkFeed = getFeedElement();
-            const remaining = getCardLinks(checkFeed).some((l) => {
-              const k = extractPlaceKey(l.getAttribute("href") || "");
-              return k && !processedKeys.has(k);
-            });
+            const remaining = getFeedCards(checkFeed).some((c) => !processedKeys.has(c.key));
             if (remaining) {
               consecutiveFails = 0;
             } else {
@@ -805,56 +904,66 @@
         }
 
         consecutiveFails = 0;
+        const { href: targetHref, key: targetKey, name: cardName } = targetCardObj;
 
-        // Extract clean business name directly from card
-        const cardName = extractCardName(targetCard);
-
-        // Pre-click duplicate check using canonical Place Key (never skips distinct Place IDs!)
+        // Pre-click duplicate check using canonical Place Key (never skips distinct strong Place IDs!)
         const isDup = await isLeadDuplicate(targetHref, cardName, targetKey);
         if (isDup) {
           processedKeys.add(targetKey);
-          console.log("[Extractor] رد کردن بیزینس تکراری:", cardName || targetKey);
+          console.log("[Extractor] رد کردن بیزینس تکراری (از قبل ذخیره شده):", cardName || targetKey);
           continue;
         }
 
         // Snapshot current detail panel BEFORE clicking so we never read stale data
-        const prevH1Node = getActiveDetailHeadingElement();
-        const prevTitle = getDetailBusinessTitle();
-        const prevUrl = window.location.href;
-        const prevPlaceKey = extractPlaceKey(prevUrl);
-        const prevSig = prevTitle ? getDetailSignature() : { addr: "", phone: "", site: "" };
-
-        // Exact normalized check so similarly named businesses (e.g., "Dr. A" vs "Dr. B")
-        // ALWAYS require the detail panel heading to change
-        const expectTitleChange =
+        let prevH1Node = getActiveDetailHeadingElement();
+        let prevTitle = getDetailBusinessTitle();
+        let prevUrl = window.location.href;
+        let prevPlaceKey = extractPlaceKey(prevUrl);
+        let prevSig = prevTitle ? getDetailSignature() : { addr: "", phone: "", site: "" };
+        let expectTitleChange =
           Boolean(prevTitle) &&
           (!cardName || normalizeBusinessName(prevTitle) !== normalizeBusinessName(cardName));
 
         let loaded = false;
-        const MAX_CLICK_ATTEMPTS = 3;
+        const MAX_CLICK_ATTEMPTS = 4;
+
         for (let clickAttempt = 0; clickAttempt < MAX_CLICK_ATTEMPTS && !loaded; clickAttempt++) {
           if (await checkPausedOrStopped(runId, flowId)) return;
 
-          // Re-locate card in case Google Maps re-rendered/virtualized the feed DOM
+          // Attempt 3: Close the stuck detail panel cleanly so Maps transitions from a fresh state
+          if (clickAttempt === 3) {
+            const closed = await closeActiveDetailPanelSafely();
+            if (closed) {
+              prevH1Node = null;
+              prevTitle = "";
+              prevUrl = window.location.href;
+              prevPlaceKey = extractPlaceKey(prevUrl);
+              prevSig = { addr: "", phone: "", site: "" };
+              expectTitleChange = false;
+            }
+          }
+
           const freshFeed = await recoverFeedIfHidden(runId, flowId);
-          let clickable = targetCard;
+          let clickable = targetCardObj.element;
+          let cardContainer = targetCardObj.container;
+
           if (clickAttempt > 0 || !document.contains(clickable)) {
-            const freshLinks = getCardLinks(freshFeed);
-            const match = freshLinks.find(
-              (l) => extractPlaceKey(l.getAttribute("href") || "") === targetKey
-            );
-            if (match) clickable = match;
+            const freshMatch = getFeedCards(freshFeed).find((c) => c.key === targetKey);
+            if (freshMatch) {
+              clickable = freshMatch.element;
+              cardContainer = freshMatch.container;
+            }
           }
 
           if (!clickable || !document.contains(clickable)) break;
 
-          // Slightly vary scroll offset on retries in case a sticky chip/header overlapped the card
-          const offsetNudge = clickAttempt === 0 ? 0 : clickAttempt === 1 ? -45 : 45;
-          scrollCardIntoFeedView(freshFeed, clickable, offsetNudge);
-          await sleep(clickAttempt === 0 ? 260 : 420);
+          const offsetNudge =
+            clickAttempt === 0 ? 0 : clickAttempt === 1 ? -60 : clickAttempt === 2 ? 60 : 0;
+          scrollCardIntoFeedView(freshFeed, clickable, cardContainer, offsetNudge);
+          await sleep(clickAttempt === 0 ? 280 : 450);
 
           if (await checkPausedOrStopped(runId, flowId)) return;
-          clickCardReliably(clickable, clickAttempt);
+          clickCardReliably(clickable, cardContainer, clickAttempt);
 
           loaded = await waitForDetailPanel(runId, flowId, {
             expectedName: cardName,
@@ -875,27 +984,30 @@
 
           const leadData = extractBusinessDetails(targetHref, cardName, targetKey);
 
-          // Final anti-stale guard: if we expected a different business name than the previous panel
-          // and still extracted the previous business's exact title, DO NOT save a duplicate!
           const extractedStalePrevious =
             expectTitleChange &&
             leadData &&
             normalizeBusinessName(leadData.name) === normalizeBusinessName(prevTitle);
 
           if (extractedStalePrevious) {
-            console.warn(
-              "[Extractor] پنل قبلی هنوز تغییر نکرده بود، تلاش مجدد:",
-              cardName || targetKey
-            );
-            const tries = (clickRetryCount.get(targetKey) || 0) + 1;
-            clickRetryCount.set(targetKey, tries);
-            if (tries >= 3) {
+            const round = (roundRetryCount.get(targetKey) || 0) + 1;
+            roundRetryCount.set(targetKey, round);
+            if (round >= 2) {
               processedKeys.add(targetKey);
+              console.warn(
+                "[Extractor] پنل پس از ۲ دور تلاش تغییر نکرد، رد شد:",
+                cardName || targetKey
+              );
             } else {
-              await sleep(1000);
+              // Defer for 2 loop steps so the next card resets Maps' panel, then retry this card!
+              cooldownUntilStep.set(targetKey, loopStep + 2);
+              console.warn("[Extractor] پنل قبلی ماندگار بود، موقتا به تعویق افتاد:", cardName || targetKey);
             }
           } else {
             processedKeys.add(targetKey);
+            if (leadData?.placeKey) {
+              processedKeys.add(leadData.placeKey);
+            }
             if (leadData && leadData.name) {
               const saveRes = await saveLead(leadData, discoveredKeys.size);
               if (saveRes.saved) {
@@ -906,13 +1018,21 @@
             }
           }
         } else {
-          const tries = (clickRetryCount.get(targetKey) || 0) + 1;
-          clickRetryCount.set(targetKey, tries);
-          if (tries >= 3) {
+          const round = (roundRetryCount.get(targetKey) || 0) + 1;
+          roundRetryCount.set(targetKey, round);
+          if (round >= 2) {
             processedKeys.add(targetKey);
-            console.warn("[Extractor] پنل جزئیات باز نشد، رد شد:", cardName || targetKey);
+            console.warn(
+              "[Extractor] پنل جزئیات پس از ۲ دور تلاش باز نشد، رد شد:",
+              cardName || targetKey
+            );
           } else {
-            await sleep(1000);
+            // Defer for 2 steps so the next card can clear any stuck SPA state, then come right back!
+            cooldownUntilStep.set(targetKey, loopStep + 2);
+            console.warn(
+              "[Extractor] باز نشدن موقت، بعد از کارت بعدی دوباره تلاش می‌شود:",
+              cardName || targetKey
+            );
           }
         }
 
@@ -953,10 +1073,10 @@
       : "";
 
     let retries = 0;
-    // Allow generous timeout (~14s) once navigation starts or on final attempt;
-    // bail out quickly (~3.2s) on early attempts if click clearly did not register at all.
-    const MAX_RETRIES = isFinalAttempt ? 40 : 28;
-    const DEAD_CLICK_TICKS = 9; // ~3.15s with zero URL/title change
+    // Generous ceiling for VPN / Windows latency; 5.25s dead-click threshold so slow
+    // network responses aren't interrupted by premature re-clicking.
+    const MAX_RETRIES = isFinalAttempt ? 42 : 30;
+    const DEAD_CLICK_TICKS = 15; // ~5.25s with zero URL/title change
 
     while (retries < MAX_RETRIES) {
       if (await checkPausedOrStopped(runId, flowId)) return false;
@@ -971,7 +1091,7 @@
       const panelRoot = getDetailPanelRoot();
 
       const placeKeyMatchesExpected =
-        Boolean(expectedPlaceKey) && currentPlaceKey === expectedPlaceKey;
+        isStrongPlaceKey(expectedPlaceKey) && currentPlaceKey === expectedPlaceKey;
       const urlSlugMatches = Boolean(expectedSlug) && currentUrl.includes(expectedSlug);
       const urlChanged =
         Boolean(prevUrl) && currentUrl !== prevUrl && currentUrl.includes("/place/");
@@ -979,8 +1099,6 @@
       const titleMatchesExpected =
         Boolean(expectedName) && titlesRoughlyMatch(currentTitle, expectedName);
 
-      // Early dead-click detection on non-final attempts: if nothing started changing after ~3.15s,
-      // return false quickly so the caller tries the next click strategy right away!
       const anyNavigationSignal =
         urlChanged ||
         placeKeyMatchesExpected ||
@@ -991,25 +1109,20 @@
         return false;
       }
 
-      // CRITICAL: Never accept a panel that STILL displays the previous business's H1
-      // when we clicked a card with a DIFFERENT name — even if window.location.href already updated!
       const isStaleTitle = expectTitleChange && currentTitleNorm === prevTitleNorm;
 
       let switched = false;
       if (!prevTitleNorm) {
-        // First business opened in this session
         switched =
           Boolean(currentTitleNorm) &&
-          (titleMatchesExpected || placeKeyMatchesExpected || urlSlugMatches || retries >= 5);
+          (titleMatchesExpected || placeKeyMatchesExpected || urlSlugMatches || retries >= 4);
       } else if (expectTitleChange) {
-        // Switching to a differently named business
         switched =
           Boolean(currentTitleNorm) &&
           !isStaleTitle &&
           (titleMatchesExpected ||
             (titleChanged && (placeKeyMatchesExpected || urlChanged || retries >= 3)));
       } else {
-        // Rare case: switching between two branches with the EXACT same chain name
         const sig = getDetailSignature(panelRoot);
         const contentChanged =
           (prevH1Node && currentH1Node && currentH1Node !== prevH1Node) ||
@@ -1057,7 +1170,6 @@
     let lastSig = "";
     let stableCount = 0;
 
-    // Up to 5 short checks (~1.4s max; exits in ~560ms once metadata stabilizes)
     for (let i = 0; i < 5; i++) {
       await sleep(280);
       if (await checkPausedOrStopped(runId, flowId)) return;
@@ -1084,7 +1196,8 @@
       if (
         i >= 2 &&
         hasCoreField &&
-        (!expectedPlaceKey || extractPlaceKey(window.location.href) === expectedPlaceKey) &&
+        (!isStrongPlaceKey(expectedPlaceKey) ||
+          extractPlaceKey(window.location.href) === expectedPlaceKey) &&
         (!expectedName || titlesRoughlyMatch(title, expectedName))
       ) {
         break;
@@ -1100,12 +1213,21 @@
     const panelRoot = getDetailPanelRoot();
     const currentUrl = window.location.href;
     const currentUrlKey = extractPlaceKey(currentUrl);
+
+    // Prefer window.location.href when it is a /place/ URL matching expectedPlaceKey,
+    // OR when the card only had a non-strong key (e.g. Sponsored ad link)
     const useCurrentUrl =
       currentUrl.includes("/place/") &&
-      (!expectedPlaceKey || !currentUrlKey || currentUrlKey === expectedPlaceKey);
+      (!isStrongPlaceKey(expectedPlaceKey) ||
+        !currentUrlKey ||
+        currentUrlKey === expectedPlaceKey);
 
-    const resolvedMapsUrl = useCurrentUrl ? currentUrl : url;
-    const placeKey = expectedPlaceKey || extractPlaceKey(resolvedMapsUrl);
+    const resolvedMapsUrl = useCurrentUrl ? currentUrl : url || currentUrl;
+    const placeKey = isStrongPlaceKey(currentUrlKey) && useCurrentUrl
+      ? currentUrlKey
+      : isStrongPlaceKey(expectedPlaceKey)
+        ? expectedPlaceKey
+        : extractPlaceKey(resolvedMapsUrl) || expectedPlaceKey;
 
     const data = {
       name: "",
