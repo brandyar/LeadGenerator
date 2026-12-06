@@ -1,13 +1,18 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
   Bookmark,
+  ChevronLeft,
+  ChevronRight,
+  ChevronsLeft,
+  ChevronsRight,
   Download,
   ExternalLink,
   FileText,
   GitMerge,
+  Loader2,
   Mail,
   Plus,
   Search,
@@ -23,6 +28,9 @@ import type {
   LeadRecord,
   LeadSortKey,
   LeadStatus,
+  LeadsPaginationMeta,
+  LeadsQueryParams,
+  LeadsSummaryMeta,
   OpportunitySignalId,
   RatingRangeFilter,
   SavedSegmentFilters,
@@ -32,20 +40,24 @@ import type {
 import { LEAD_STATUS_META, safeHref } from '../lib/api';
 import {
   evaluateLeadIntelligence,
-  findDuplicateLeadClusters,
   type LeadIntelligence,
-  matchesSegmentFilters,
 } from '../lib/leadIntelligence';
 import { useI18n } from '../lib/i18n';
 
 interface LeadsViewProps {
   leads: LeadRecord[];
+  pagination: LeadsPaginationMeta;
+  summary: LeadsSummaryMeta | null;
+  query: LeadsQueryParams;
+  onQueryChange: (
+    patch: Partial<LeadsQueryParams>,
+    options?: { includeSummary?: boolean; replace?: boolean }
+  ) => void;
   campaigns: ScrapeCampaign[];
   segments: SavedSegmentRecord[];
   accountUsage: AccountUsageSummary | null;
-  selectedCampaignId: string;
-  onSelectCampaign: (campaignId: string) => void;
   loading: boolean;
+  loadingLeads: boolean;
   onSelectLead: (lead: LeadRecord) => void;
   onUpdateStatus: (leadId: string, status: LeadStatus) => Promise<void>;
   onBulkUpdateLeads: (payload: {
@@ -58,11 +70,45 @@ interface LeadsViewProps {
   onDeduplicateLeads: () => Promise<void>;
   onSaveSegment: (name: string, filters: SavedSegmentFilters) => Promise<void>;
   onDeleteSegment: (segmentId: string) => Promise<void>;
-  onExportLeads: (leadIds: string[], filenamePrefix?: string) => Promise<void>;
+  onExportLeads: (options: {
+    leadIds?: string[];
+    filters?: SavedSegmentFilters;
+    filenamePrefix?: string;
+  }) => Promise<void>;
   onCreateLead: (
     payload: ExtensionSyncLeadInput & { campaign_id?: string | null; notes?: string }
   ) => Promise<void>;
   onGoToExtension: () => void;
+}
+
+const PAGE_SIZE_OPTIONS = [25, 50, 100] as const;
+
+function buildPaginationSlots(currentPage: number, totalPages: number): Array<number | 'ellipsis'> {
+  if (totalPages <= 7) {
+    return Array.from({ length: totalPages }, (_, idx) => idx + 1);
+  }
+  const slots: Array<number | 'ellipsis'> = [1];
+  const windowStart = Math.max(2, currentPage - 1);
+  const windowEnd = Math.min(totalPages - 1, currentPage + 1);
+
+  if (windowStart > 2) {
+    slots.push('ellipsis');
+  } else {
+    for (let p = 2; p < windowStart; p++) slots.push(p);
+  }
+
+  for (let p = windowStart; p <= windowEnd; p++) {
+    slots.push(p);
+  }
+
+  if (windowEnd < totalPages - 1) {
+    slots.push('ellipsis');
+  } else {
+    for (let p = windowEnd + 1; p < totalPages; p++) slots.push(p);
+  }
+
+  slots.push(totalPages);
+  return slots;
 }
 
 const SIGNAL_TAB_IDS: Array<OpportunitySignalId | 'all'> = [
@@ -93,12 +139,15 @@ function extractSocialBadges(lead: LeadRecord): Array<{ label: string; url: stri
 
 export function LeadsView({
   leads,
+  pagination,
+  summary,
+  query,
+  onQueryChange,
   campaigns,
   segments,
   accountUsage,
-  selectedCampaignId,
-  onSelectCampaign,
   loading,
+  loadingLeads,
   onSelectLead,
   onUpdateStatus,
   onBulkUpdateLeads,
@@ -111,17 +160,23 @@ export function LeadsView({
   onGoToExtension,
 }: LeadsViewProps) {
   const { t, getLeadStatusLabel, getSignalMeta, getPlanLabel } = useI18n();
-  // Multi-criteria filters & sorting
-  const [search, setSearch] = useState('');
-  const [signalFilter, setSignalFilter] = useState<OpportunitySignalId | 'all'>('all');
-  const [statusFilter, setStatusFilter] = useState<LeadStatus | 'all'>('all');
-  const [cityFilter, setCityFilter] = useState<string>('all');
-  const [tagFilter, setTagFilter] = useState<string>('all');
-  const [ratingFilter, setRatingFilter] = useState<RatingRangeFilter>('all');
-  const [hasEmailOnly, setHasEmailOnly] = useState(false);
-  const [hasWebsiteOnly, setHasWebsiteOnly] = useState(false);
-  const [hasPhoneOnly, setHasPhoneOnly] = useState(false);
-  const [sortBy, setSortBy] = useState<LeadSortKey>('score_desc');
+  const tableCardRef = useRef<HTMLDivElement | null>(null);
+  const searchTimerRef = useRef<number | null>(null);
+
+  // Active filter values derived from server-paginated query state
+  const selectedCampaignId = query.campaignId || 'all';
+  const signalFilter: OpportunitySignalId | 'all' = query.signal || 'all';
+  const statusFilter: LeadStatus | 'all' = query.status || 'all';
+  const cityFilter = query.city || 'all';
+  const tagFilter = query.tag || 'all';
+  const ratingFilter: RatingRangeFilter = query.ratingFilter || 'all';
+  const hasEmailOnly = Boolean(query.hasEmail);
+  const hasWebsiteOnly = Boolean(query.hasWebsite);
+  const hasPhoneOnly = Boolean(query.hasPhone);
+  const sortBy: LeadSortKey = query.sortBy || 'score_desc';
+
+  // Local input buffer for debounced search
+  const [searchInput, setSearchInput] = useState(query.search || '');
   const [showAdvancedFilters, setShowAdvancedFilters] = useState(false);
 
   // Saved segments UI state
@@ -156,7 +211,26 @@ export function LeadsView({
   const [savingLead, setSavingLead] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
-  // Precompute intelligence for every lead once per leads update
+  // Sync local search input if query.search changes externally (e.g. reset or saved view)
+  useEffect(() => {
+    setSearchInput(query.search || '');
+  }, [query.search]);
+
+  useEffect(() => {
+    return () => {
+      if (searchTimerRef.current !== null) {
+        window.clearTimeout(searchTimerRef.current);
+      }
+    };
+  }, []);
+
+  // Clear selection when campaign changes
+  useEffect(() => {
+    setSelectedIds(new Set());
+    setConfirmBulkDelete(false);
+  }, [selectedCampaignId]);
+
+  // Precompute intelligence for current page's rows
   const intelligenceById = useMemo(() => {
     const map = new Map<string, LeadIntelligence>();
     for (const lead of leads) {
@@ -165,86 +239,39 @@ export function LeadsView({
     return map;
   }, [leads]);
 
-  // Detect duplicate clusters across loaded leads
-  const duplicateInfo = useMemo(() => {
-    const clusters = findDuplicateLeadClusters(leads);
-    const extraCount = clusters.reduce((sum, c) => sum + (c.length - 1), 0);
-    return { clusterCount: clusters.length, extraCount };
-  }, [leads]);
-
-  // Prune selected IDs if leads list shrinks (e.g. after delete or dedupe)
-  useEffect(() => {
-    const validIds = new Set(leads.map((l) => l.id));
-    setSelectedIds((prev) => {
-      if (prev.size === 0) return prev;
-      let changed = false;
-      const next = new Set<string>();
-      for (const id of prev) {
-        if (validIds.has(id)) next.add(id);
-        else changed = true;
-      }
-      return changed ? next : prev;
-    });
-  }, [leads]);
-
-  // Dynamically populate city & tag dropdown options from user's leads
-  const availableCities = useMemo(() => {
-    const set = new Set<string>();
-    for (const lead of leads) {
-      if (lead.city && lead.city.trim()) set.add(lead.city.trim());
-    }
-    return Array.from(set).sort((a, b) => a.localeCompare(b));
-  }, [leads]);
-
-  const availableTags = useMemo(() => {
-    const set = new Set<string>();
-    for (const lead of leads) {
-      for (const t of lead.tags || []) {
-        if (t && t.trim()) set.add(t.trim());
-      }
-    }
-    return Array.from(set).sort((a, b) => a.localeCompare(b));
-  }, [leads]);
-
-  // KPI metrics + signal counts
-  const metrics = useMemo(() => {
-    const total = leads.length;
-    let withEmail = 0;
-    let highScore = 0;
-    let scoreSum = 0;
-    const signalCounts: Record<OpportunitySignalId, number> = {
-      no_website: 0,
-      low_reputation: 0,
-      missing_socials: 0,
-      verified_email: 0,
-      multi_channel: 0,
-    };
-
-    for (const lead of leads) {
-      const intel = intelligenceById.get(lead.id)!;
-      scoreSum += intel.score;
-      if (intel.score >= 70) highScore += 1;
-      if (lead.primary_email) withEmail += 1;
-      for (const sig of intel.signals) {
-        signalCounts[sig] += 1;
-      }
-    }
-
-    const avgScore = total > 0 ? Math.round(scoreSum / total) : 0;
-    const emailRate = total > 0 ? Math.round((withEmail / total) * 100) : 0;
+  const metrics: LeadsSummaryMeta = useMemo(() => {
+    if (summary) return summary;
     return {
-      total,
-      withEmail,
-      emailRate,
-      highScore,
-      avgScore,
-      signalCounts,
+      total: pagination.totalItems,
+      withEmail: 0,
+      emailRate: 0,
+      highScore: 0,
+      avgScore: 0,
+      signalCounts: {
+        no_website: 0,
+        low_reputation: 0,
+        missing_socials: 0,
+        verified_email: 0,
+        multi_channel: 0,
+      },
+      duplicateClusterCount: 0,
+      duplicateExtraCount: 0,
+      cities: [],
+      tags: [],
     };
-  }, [leads, intelligenceById]);
+  }, [summary, pagination.totalItems]);
+
+  const duplicateInfo = {
+    clusterCount: metrics.duplicateClusterCount,
+    extraCount: metrics.duplicateExtraCount,
+  };
+
+  const availableCities = metrics.cities;
+  const availableTags = metrics.tags;
 
   const currentFilters: SavedSegmentFilters = useMemo(
     () => ({
-      search: search.trim() || undefined,
+      search: (query.search || '').trim() || undefined,
       campaignId: selectedCampaignId !== 'all' ? selectedCampaignId : undefined,
       status: statusFilter !== 'all' ? statusFilter : undefined,
       signal: signalFilter !== 'all' ? signalFilter : undefined,
@@ -257,7 +284,7 @@ export function LeadsView({
       sortBy,
     }),
     [
-      search,
+      query.search,
       selectedCampaignId,
       statusFilter,
       signalFilter,
@@ -294,85 +321,98 @@ export function LeadsView({
   const hasAnyFilter =
     activeAdvancedCount > 0 ||
     signalFilter !== 'all' ||
-    Boolean(search.trim()) ||
+    Boolean((query.search || '').trim()) ||
     selectedCampaignId !== 'all';
 
-  const filteredLeads = useMemo(() => {
-    const matched = leads.filter((lead) => {
-      const intel = intelligenceById.get(lead.id)!;
-      return matchesSegmentFilters(lead, intel, currentFilters);
-    });
+  const allPageSelected =
+    leads.length > 0 && leads.every((l) => selectedIds.has(l.id));
 
-    const sorted = [...matched];
-    sorted.sort((a, b) => {
-      const intelA = intelligenceById.get(a.id)!;
-      const intelB = intelligenceById.get(b.id)!;
+  const paginationSlots = useMemo(
+    () => buildPaginationSlots(pagination.page, pagination.totalPages),
+    [pagination.page, pagination.totalPages]
+  );
 
-      if (sortBy === 'score_desc') {
-        if (intelB.score !== intelA.score) return intelB.score - intelA.score;
-        return (b.reviews_count ?? 0) - (a.reviews_count ?? 0);
-      }
-      if (sortBy === 'score_asc') {
-        if (intelA.score !== intelB.score) return intelA.score - intelB.score;
-        return a.business_name.localeCompare(b.business_name);
-      }
-      if (sortBy === 'rating_desc') {
-        const ra = a.rating ?? -1;
-        const rb = b.rating ?? -1;
-        if (rb !== ra) return rb - ra;
-        return (b.reviews_count ?? 0) - (a.reviews_count ?? 0);
-      }
-      if (sortBy === 'reviews_desc') {
-        return (b.reviews_count ?? -1) - (a.reviews_count ?? -1);
-      }
-      if (sortBy === 'name_asc') {
-        return a.business_name.localeCompare(b.business_name);
-      }
-      // newest
-      const ta = Date.parse(a.date_created || a.scraped_at || '') || 0;
-      const tb = Date.parse(b.date_created || b.scraped_at || '') || 0;
-      return tb - ta;
-    });
+  const rangeFrom =
+    pagination.totalItems === 0
+      ? 0
+      : (pagination.page - 1) * pagination.pageSize + 1;
+  const rangeTo = Math.min(
+    pagination.page * pagination.pageSize,
+    pagination.totalItems
+  );
 
-    return sorted;
-  }, [leads, intelligenceById, currentFilters, sortBy]);
-
-  const allFilteredSelected =
-    filteredLeads.length > 0 && filteredLeads.every((l) => selectedIds.has(l.id));
-
-  function clearAllFilters() {
-    setSearch('');
-    setSignalFilter('all');
-    setStatusFilter('all');
-    setCityFilter('all');
-    setTagFilter('all');
-    setRatingFilter('all');
-    setHasEmailOnly(false);
-    setHasWebsiteOnly(false);
-    setHasPhoneOnly(false);
+  function handleSearchInputChange(nextVal: string) {
     setActiveSegmentId(null);
-    if (selectedCampaignId !== 'all') {
-      onSelectCampaign('all');
+    setSearchInput(nextVal);
+    if (searchTimerRef.current !== null) {
+      window.clearTimeout(searchTimerRef.current);
+    }
+    searchTimerRef.current = window.setTimeout(() => {
+      searchTimerRef.current = null;
+      onQueryChange({ search: nextVal.trim(), page: 1 });
+    }, 300);
+  }
+
+  function handlePageChange(nextPage: number) {
+    const clamped = Math.min(Math.max(1, nextPage), pagination.totalPages);
+    if (clamped === pagination.page || loadingLeads) return;
+    onQueryChange({ page: clamped }, { includeSummary: false });
+    if (tableCardRef.current) {
+      const rect = tableCardRef.current.getBoundingClientRect();
+      if (rect.top < 72) {
+        tableCardRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
     }
   }
 
+  function handlePageSizeChange(nextSize: number) {
+    if (nextSize === pagination.pageSize) return;
+    onQueryChange({ pageSize: nextSize, page: 1 }, { includeSummary: false });
+  }
+
+  function clearAllFilters() {
+    if (searchTimerRef.current !== null) {
+      window.clearTimeout(searchTimerRef.current);
+      searchTimerRef.current = null;
+    }
+    setActiveSegmentId(null);
+    setSearchInput('');
+    onQueryChange(
+      {
+        pageSize: pagination.pageSize,
+        sortBy,
+      },
+      { replace: true, includeSummary: selectedCampaignId !== 'all' }
+    );
+  }
+
   function applySegment(segment: SavedSegmentRecord) {
+    if (searchTimerRef.current !== null) {
+      window.clearTimeout(searchTimerRef.current);
+      searchTimerRef.current = null;
+    }
     const f = segment.filters || {};
     setActiveSegmentId(segment.id);
-    setSearch(f.search || '');
-    setSignalFilter(f.signal || 'all');
-    setStatusFilter(f.status || 'all');
-    setCityFilter(f.city || 'all');
-    setTagFilter(f.tag || 'all');
-    setRatingFilter(f.ratingFilter || 'all');
-    setHasEmailOnly(Boolean(f.hasEmail));
-    setHasWebsiteOnly(Boolean(f.hasWebsite));
-    setHasPhoneOnly(Boolean(f.hasPhone));
-    if (f.sortBy) setSortBy(f.sortBy);
+    setSearchInput(f.search || '');
     const nextCampaign = f.campaignId || 'all';
-    if (nextCampaign !== selectedCampaignId) {
-      onSelectCampaign(nextCampaign);
-    }
+    onQueryChange(
+      {
+        search: f.search || '',
+        campaignId: nextCampaign,
+        signal: f.signal || 'all',
+        status: f.status || 'all',
+        city: f.city || 'all',
+        tag: f.tag || 'all',
+        ratingFilter: f.ratingFilter || 'all',
+        hasEmail: Boolean(f.hasEmail),
+        hasWebsite: Boolean(f.hasWebsite),
+        hasPhone: Boolean(f.hasPhone),
+        sortBy: f.sortBy || sortBy,
+        pageSize: pagination.pageSize,
+        page: 1,
+      },
+      { replace: true, includeSummary: nextCampaign !== selectedCampaignId }
+    );
     if (
       f.status ||
       f.city ||
@@ -386,18 +426,18 @@ export function LeadsView({
     }
   }
 
-  function toggleSelectAllFiltered() {
+  function toggleSelectAllPage() {
     setConfirmBulkDelete(false);
-    if (allFilteredSelected) {
+    if (allPageSelected) {
       setSelectedIds((prev) => {
         const next = new Set(prev);
-        for (const l of filteredLeads) next.delete(l.id);
+        for (const l of leads) next.delete(l.id);
         return next;
       });
     } else {
       setSelectedIds((prev) => {
         const next = new Set(prev);
-        for (const l of filteredLeads) next.add(l.id);
+        for (const l of leads) next.add(l.id);
         return next;
       });
     }
@@ -469,13 +509,13 @@ export function LeadsView({
   }
 
   async function handleExportFiltered() {
-    if (filteredLeads.length === 0 || exportingCsv) return;
+    if (pagination.totalItems === 0 || exportingCsv) return;
     setExportingCsv(true);
     try {
-      await onExportLeads(
-        filteredLeads.map((l) => l.id),
-        'megalead-cloud-export'
-      );
+      await onExportLeads({
+        filters: currentFilters,
+        filenamePrefix: 'megalead-cloud-export',
+      });
     } finally {
       setExportingCsv(false);
     }
@@ -486,7 +526,10 @@ export function LeadsView({
     if (chosenIds.length === 0 || exportingCsv) return;
     setExportingCsv(true);
     try {
-      await onExportLeads(chosenIds, 'megalead-selected');
+      await onExportLeads({
+        leadIds: chosenIds,
+        filenamePrefix: 'megalead-selected',
+      });
     } finally {
       setExportingCsv(false);
     }
@@ -503,7 +546,10 @@ export function LeadsView({
 
   function toggleScoreSort() {
     setActiveSegmentId(null);
-    setSortBy((prev) => (prev === 'score_desc' ? 'score_asc' : 'score_desc'));
+    onQueryChange({
+      sortBy: sortBy === 'score_desc' ? 'score_asc' : 'score_desc',
+      page: 1,
+    });
   }
 
   async function handleAddLead(e: React.FormEvent) {
@@ -559,12 +605,12 @@ export function LeadsView({
         <div className="p-5">
           <div className="text-xs text-slate-500">{t('leads.kpiTotal')}</div>
           <div className="text-2xl font-bold text-slate-900 font-mono tabular-nums mt-1.5">
-            {metrics.total}
+            {metrics.total.toLocaleString()}
           </div>
           <div className="text-xs text-slate-400 mt-1">
             {duplicateInfo.extraCount > 0 ? (
               <span className="text-amber-700 font-medium">
-                {t('leads.kpiDupes', { count: duplicateInfo.extraCount })}
+                {t('leads.kpiDupes', { count: duplicateInfo.extraCount.toLocaleString() })}
               </span>
             ) : (
               t('leads.kpiDeduped')
@@ -574,7 +620,7 @@ export function LeadsView({
         <div className="p-5">
           <div className="text-xs text-slate-500">{t('leads.kpiHighScore')}</div>
           <div className="text-2xl font-bold text-slate-900 font-mono tabular-nums mt-1.5">
-            {metrics.highScore}
+            {metrics.highScore.toLocaleString()}
           </div>
           <div className="text-xs text-slate-400 mt-1">
             {t('leads.kpiAvg')}{' '}
@@ -586,7 +632,7 @@ export function LeadsView({
         <div className="p-5">
           <div className="text-xs text-slate-500">{t('leads.kpiEmails')}</div>
           <div className="text-2xl font-bold text-slate-900 font-mono tabular-nums mt-1.5">
-            {metrics.withEmail}
+            {metrics.withEmail.toLocaleString()}
           </div>
           <div className="text-xs text-slate-400 mt-1">
             {t('leads.kpiCoverage')}{' '}
@@ -599,13 +645,16 @@ export function LeadsView({
           type="button"
           onClick={() => {
             setActiveSegmentId(null);
-            setSignalFilter((prev) => (prev === 'no_website' ? 'all' : 'no_website'));
+            onQueryChange({
+              signal: signalFilter === 'no_website' ? 'all' : 'no_website',
+              page: 1,
+            });
           }}
           className="p-5 text-start hover:bg-slate-50/80 transition-colors"
         >
           <div className="text-xs text-slate-500">{t('leads.kpiNoWebsite')}</div>
           <div className="text-2xl font-bold text-slate-900 font-mono tabular-nums mt-1.5">
-            {metrics.signalCounts.no_website}
+            {metrics.signalCounts.no_website.toLocaleString()}
           </div>
           <div className="text-xs text-amber-700 mt-1">
             {signalFilter === 'no_website'
@@ -616,7 +665,10 @@ export function LeadsView({
       </div>
 
       {/* Main Leads Workspace Card */}
-      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+      <div
+        ref={tableCardRef}
+        className="bg-white border border-slate-200 rounded-xl overflow-hidden scroll-mt-20"
+      >
         {/* Top Controls Row: Search, Campaign, Sort, Filter Toggle, Dedupe, Export, Add */}
         <div className="p-4 border-b border-slate-200 flex flex-col xl:flex-row xl:items-center justify-between gap-3">
           <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 flex-1">
@@ -624,11 +676,8 @@ export function LeadsView({
               <Search className="w-4 h-4 text-slate-400 absolute start-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
-                value={search}
-                onChange={(e) => {
-                  setActiveSegmentId(null);
-                  setSearch(e.target.value);
-                }}
+                value={searchInput}
+                onChange={(e) => handleSearchInputChange(e.target.value)}
                 placeholder={t('leads.searchPlaceholder')}
                 className="w-full h-9 ps-9 pe-3 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:bg-white focus:border-blue-600"
               />
@@ -638,7 +687,7 @@ export function LeadsView({
               value={selectedCampaignId}
               onChange={(e) => {
                 setActiveSegmentId(null);
-                onSelectCampaign(e.target.value);
+                onQueryChange({ campaignId: e.target.value, page: 1 }, { includeSummary: true });
               }}
               aria-label={t('leads.filterByCampaign')}
               className="h-9 px-3 text-xs bg-white border border-slate-200 rounded-lg text-slate-700 focus:outline-none focus:border-blue-600"
@@ -655,7 +704,7 @@ export function LeadsView({
               value={sortBy}
               onChange={(e) => {
                 setActiveSegmentId(null);
-                setSortBy(e.target.value as LeadSortKey);
+                onQueryChange({ sortBy: e.target.value as LeadSortKey, page: 1 });
               }}
               aria-label={t('leads.sortLabel')}
               className="h-9 px-3 text-xs bg-white border border-slate-200 rounded-lg text-slate-700 focus:outline-none focus:border-blue-600"
@@ -706,7 +755,7 @@ export function LeadsView({
             <button
               type="button"
               onClick={() => void handleExportFiltered()}
-              disabled={filteredLeads.length === 0 || exportingCsv}
+              disabled={pagination.totalItems === 0 || exportingCsv}
               className="h-9 px-3.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-50 transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
             >
               <Download className="w-3.5 h-3.5" />
@@ -738,7 +787,7 @@ export function LeadsView({
                   type="button"
                   onClick={() => {
                     setActiveSegmentId(null);
-                    setSignalFilter(tabId);
+                    onQueryChange({ signal: tabId, page: 1 });
                   }}
                   className={`px-2.5 py-1 text-xs rounded-md transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 ${
                     isActive
@@ -748,7 +797,7 @@ export function LeadsView({
                 >
                   <span>{label}</span>
                   <span className="font-mono tabular-nums text-[11px] text-slate-400">
-                    {count}
+                    {count.toLocaleString()}
                   </span>
                 </button>
               );
@@ -846,7 +895,7 @@ export function LeadsView({
               value={statusFilter}
               onChange={(e) => {
                 setActiveSegmentId(null);
-                setStatusFilter(e.target.value as LeadStatus | 'all');
+                onQueryChange({ status: e.target.value as LeadStatus | 'all', page: 1 });
               }}
               aria-label={t('leads.allStages')}
               className="h-8 px-2.5 text-xs bg-white border border-slate-200 rounded-md text-slate-700 focus:outline-none focus:border-blue-600"
@@ -863,7 +912,7 @@ export function LeadsView({
               value={cityFilter}
               onChange={(e) => {
                 setActiveSegmentId(null);
-                setCityFilter(e.target.value);
+                onQueryChange({ city: e.target.value, page: 1 });
               }}
               aria-label={t('leads.allCities', { count: availableCities.length })}
               className="h-8 px-2.5 text-xs bg-white border border-slate-200 rounded-md text-slate-700 focus:outline-none focus:border-blue-600"
@@ -880,7 +929,7 @@ export function LeadsView({
               value={tagFilter}
               onChange={(e) => {
                 setActiveSegmentId(null);
-                setTagFilter(e.target.value);
+                onQueryChange({ tag: e.target.value, page: 1 });
               }}
               aria-label={t('leads.allTags', { count: availableTags.length })}
               className="h-8 px-2.5 text-xs bg-white border border-slate-200 rounded-md text-slate-700 focus:outline-none focus:border-blue-600"
@@ -897,7 +946,7 @@ export function LeadsView({
               value={ratingFilter}
               onChange={(e) => {
                 setActiveSegmentId(null);
-                setRatingFilter(e.target.value as RatingRangeFilter);
+                onQueryChange({ ratingFilter: e.target.value as RatingRangeFilter, page: 1 });
               }}
               aria-label={t('leads.anyRating')}
               className="h-8 px-2.5 text-xs bg-white border border-slate-200 rounded-md text-slate-700 focus:outline-none focus:border-blue-600"
@@ -915,7 +964,7 @@ export function LeadsView({
                   checked={hasEmailOnly}
                   onChange={(e) => {
                     setActiveSegmentId(null);
-                    setHasEmailOnly(e.target.checked);
+                    onQueryChange({ hasEmail: e.target.checked, page: 1 });
                   }}
                   className="rounded border-slate-300 text-blue-600 focus:ring-blue-600"
                 />
@@ -927,7 +976,7 @@ export function LeadsView({
                   checked={hasWebsiteOnly}
                   onChange={(e) => {
                     setActiveSegmentId(null);
-                    setHasWebsiteOnly(e.target.checked);
+                    onQueryChange({ hasWebsite: e.target.checked, page: 1 });
                   }}
                   className="rounded border-slate-300 text-blue-600 focus:ring-blue-600"
                 />
@@ -939,7 +988,7 @@ export function LeadsView({
                   checked={hasPhoneOnly}
                   onChange={(e) => {
                     setActiveSegmentId(null);
-                    setHasPhoneOnly(e.target.checked);
+                    onQueryChange({ hasPhone: e.target.checked, page: 1 });
                   }}
                   className="rounded border-slate-300 text-blue-600 focus:ring-blue-600"
                 />
@@ -1073,7 +1122,7 @@ export function LeadsView({
           </div>
         )}
 
-        {loading ? (
+        {loading || (loadingLeads && leads.length === 0) ? (
           <div className="divide-y divide-slate-100">
             {Array.from({ length: 5 }).map((_, i) => (
               <div key={i} className="px-4 h-12 flex items-center gap-4 animate-pulse">
@@ -1085,19 +1134,19 @@ export function LeadsView({
               </div>
             ))}
           </div>
-        ) : filteredLeads.length === 0 ? (
+        ) : leads.length === 0 ? (
           <div className="py-16 px-6 text-center">
             <p className="text-sm font-medium text-slate-900">
-              {leads.length === 0
+              {metrics.total === 0 && !hasAnyFilter
                 ? t('leads.emptyNoneTitle')
                 : t('leads.emptyFilterTitle')}
             </p>
             <p className="text-xs text-slate-500 mt-1.5 max-w-md mx-auto leading-relaxed">
-              {leads.length === 0
+              {metrics.total === 0 && !hasAnyFilter
                 ? t('leads.emptyNoneDesc')
                 : t('leads.emptyFilterDesc')}
             </p>
-            {leads.length === 0 ? (
+            {metrics.total === 0 && !hasAnyFilter ? (
               <button
                 type="button"
                 onClick={onGoToExtension}
@@ -1116,45 +1165,50 @@ export function LeadsView({
             )}
           </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-start border-collapse">
-              <thead>
-                <tr className="border-b border-slate-200 bg-slate-50/70 text-[11px] font-medium text-slate-500">
-                  <th className="py-2.5 ps-4 pe-2 w-9 text-start">
-                    <input
-                      type="checkbox"
-                      aria-label={t('leads.selectAllAria')}
-                      checked={allFilteredSelected}
-                      onChange={toggleSelectAllFiltered}
-                      className="rounded border-slate-300 text-blue-600 focus:ring-blue-600 cursor-pointer"
-                    />
-                  </th>
-                  <th className="py-2.5 px-3 font-medium text-start">{t('leads.colBusiness')}</th>
-                  <th className="py-2.5 px-3 font-medium text-start">
-                    <button
-                      type="button"
-                      onClick={toggleScoreSort}
-                      className="inline-flex items-center gap-1 hover:text-slate-900 transition-colors"
-                    >
-                      <span>{t('leads.colScore')}</span>
-                      {sortBy === 'score_desc' ? (
-                        <ArrowDown className="w-3 h-3 text-slate-900" />
-                      ) : sortBy === 'score_asc' ? (
-                        <ArrowUp className="w-3 h-3 text-slate-900" />
-                      ) : (
-                        <ArrowUpDown className="w-3 h-3 text-slate-400" />
-                      )}
-                    </button>
-                  </th>
-                  <th className="py-2.5 px-3 font-medium text-start">{t('leads.colEmail')}</th>
-                  <th className="py-2.5 px-3 font-medium text-start">{t('leads.colSocials')}</th>
-                  <th className="py-2.5 px-3 font-medium text-start">{t('leads.colPhoneWeb')}</th>
-                  <th className="py-2.5 px-3 font-medium text-end">{t('leads.colRating')}</th>
-                  <th className="py-2.5 ps-3 pe-4 font-medium text-start">{t('leads.colStage')}</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 text-xs">
-                {filteredLeads.map((lead) => {
+          <>
+            <div className="overflow-x-auto">
+              <table className="w-full text-start border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50/70 text-[11px] font-medium text-slate-500">
+                    <th className="py-2.5 ps-4 pe-2 w-9 text-start">
+                      <input
+                        type="checkbox"
+                        aria-label={t('leads.selectAllAria')}
+                        checked={allPageSelected}
+                        onChange={toggleSelectAllPage}
+                        className="rounded border-slate-300 text-blue-600 focus:ring-blue-600 cursor-pointer"
+                      />
+                    </th>
+                    <th className="py-2.5 px-3 font-medium text-start">{t('leads.colBusiness')}</th>
+                    <th className="py-2.5 px-3 font-medium text-start">
+                      <button
+                        type="button"
+                        onClick={toggleScoreSort}
+                        className="inline-flex items-center gap-1 hover:text-slate-900 transition-colors"
+                      >
+                        <span>{t('leads.colScore')}</span>
+                        {sortBy === 'score_desc' ? (
+                          <ArrowDown className="w-3 h-3 text-slate-900" />
+                        ) : sortBy === 'score_asc' ? (
+                          <ArrowUp className="w-3 h-3 text-slate-900" />
+                        ) : (
+                          <ArrowUpDown className="w-3 h-3 text-slate-400" />
+                        )}
+                      </button>
+                    </th>
+                    <th className="py-2.5 px-3 font-medium text-start">{t('leads.colEmail')}</th>
+                    <th className="py-2.5 px-3 font-medium text-start">{t('leads.colSocials')}</th>
+                    <th className="py-2.5 px-3 font-medium text-start">{t('leads.colPhoneWeb')}</th>
+                    <th className="py-2.5 px-3 font-medium text-end">{t('leads.colRating')}</th>
+                    <th className="py-2.5 ps-3 pe-4 font-medium text-start">{t('leads.colStage')}</th>
+                  </tr>
+                </thead>
+                <tbody
+                  className={`divide-y divide-slate-100 text-xs transition-opacity ${
+                    loadingLeads ? 'opacity-60 pointer-events-none' : ''
+                  }`}
+                >
+                  {leads.map((lead) => {
                   const intel = intelligenceById.get(lead.id)!;
                   const socials = extractSocialBadges(lead);
                   const websiteHref = safeHref(lead.website);
@@ -1397,9 +1451,127 @@ export function LeadsView({
                     </tr>
                   );
                 })}
-              </tbody>
-            </table>
-          </div>
+                </tbody>
+              </table>
+            </div>
+
+            {/* Standard Server-Side Pagination Footer */}
+            <div className="px-4 py-3 border-t border-slate-200 bg-slate-50/50 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+              <div className="flex flex-wrap items-center gap-3 text-slate-600">
+                <span className="font-mono tabular-nums">
+                  {t('leads.paginationShowing', {
+                    from: rangeFrom.toLocaleString(),
+                    to: rangeTo.toLocaleString(),
+                    total: pagination.totalItems.toLocaleString(),
+                  })}
+                </span>
+                <label className="inline-flex items-center gap-1.5 text-slate-500">
+                  <span>{t('leads.paginationPerPage')}</span>
+                  <select
+                    aria-label={t('leads.paginationPerPage')}
+                    value={pagination.pageSize}
+                    disabled={loadingLeads}
+                    onChange={(e) => handlePageSizeChange(Number(e.target.value))}
+                    className="h-8 px-2 text-xs font-mono tabular-nums bg-white border border-slate-200 rounded-md text-slate-700 focus:outline-none focus:border-blue-600 disabled:opacity-50"
+                  >
+                    {PAGE_SIZE_OPTIONS.map((size) => (
+                      <option key={size} value={size}>
+                        {size}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                {loadingLeads && (
+                  <span className="inline-flex items-center gap-1.5 text-blue-600">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>{t('leads.paginationLoading')}</span>
+                  </span>
+                )}
+              </div>
+
+              <div className="flex items-center justify-between sm:justify-end gap-1.5">
+                <span className="sm:hidden text-[11px] font-mono tabular-nums text-slate-500">
+                  {t('leads.paginationPageOf', {
+                    page: pagination.page.toLocaleString(),
+                    totalPages: pagination.totalPages.toLocaleString(),
+                  })}
+                </span>
+
+                <div className="inline-flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => handlePageChange(1)}
+                    disabled={!pagination.hasPrevPage || loadingLeads}
+                    aria-label={t('leads.paginationFirst')}
+                    title={t('leads.paginationFirst')}
+                    className="h-8 w-8 inline-flex items-center justify-center rounded-md border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-40 disabled:pointer-events-none transition-colors"
+                  >
+                    <ChevronsLeft className="w-3.5 h-3.5 rtl:rotate-180" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handlePageChange(pagination.page - 1)}
+                    disabled={!pagination.hasPrevPage || loadingLeads}
+                    aria-label={t('leads.paginationPrev')}
+                    title={t('leads.paginationPrev')}
+                    className="h-8 w-8 inline-flex items-center justify-center rounded-md border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-40 disabled:pointer-events-none transition-colors"
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5 rtl:rotate-180" />
+                  </button>
+
+                  <div className="hidden sm:inline-flex items-center gap-1">
+                    {paginationSlots.map((slot, idx) =>
+                      slot === 'ellipsis' ? (
+                        <span
+                          key={`ellipsis-${idx}`}
+                          className="h-8 min-w-7 px-1 inline-flex items-center justify-center text-slate-400 select-none"
+                          aria-hidden="true"
+                        >
+                          …
+                        </span>
+                      ) : (
+                        <button
+                          key={slot}
+                          type="button"
+                          onClick={() => handlePageChange(slot)}
+                          disabled={loadingLeads}
+                          aria-current={slot === pagination.page ? 'page' : undefined}
+                          className={`h-8 min-w-8 px-2 inline-flex items-center justify-center rounded-md border font-mono tabular-nums transition-colors ${
+                            slot === pagination.page
+                              ? 'border-slate-900 bg-slate-900 text-white font-semibold'
+                              : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100 hover:text-slate-900'
+                          }`}
+                        >
+                          {slot}
+                        </button>
+                      )
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => handlePageChange(pagination.page + 1)}
+                    disabled={!pagination.hasNextPage || loadingLeads}
+                    aria-label={t('leads.paginationNext')}
+                    title={t('leads.paginationNext')}
+                    className="h-8 w-8 inline-flex items-center justify-center rounded-md border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-40 disabled:pointer-events-none transition-colors"
+                  >
+                    <ChevronRight className="w-3.5 h-3.5 rtl:rotate-180" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handlePageChange(pagination.totalPages)}
+                    disabled={!pagination.hasNextPage || loadingLeads}
+                    aria-label={t('leads.paginationLast')}
+                    title={t('leads.paginationLast')}
+                    className="h-8 w-8 inline-flex items-center justify-center rounded-md border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-40 disabled:pointer-events-none transition-colors"
+                  >
+                    <ChevronsRight className="w-3.5 h-3.5 rtl:rotate-180" />
+                  </button>
+                </div>
+              </div>
+            </div>
+          </>
         )}
       </div>
 

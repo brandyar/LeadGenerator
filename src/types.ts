@@ -206,6 +206,52 @@ export interface SavedSegmentRecord {
   date_created: string;
 }
 
+export interface LeadsQueryParams {
+  page?: number;
+  pageSize?: number;
+  campaignId?: string;
+  search?: string;
+  status?: LeadStatus | 'all';
+  signal?: OpportunitySignalId | 'all';
+  city?: string;
+  tag?: string;
+  ratingFilter?: RatingRangeFilter;
+  hasEmail?: boolean;
+  hasWebsite?: boolean;
+  hasPhone?: boolean;
+  sortBy?: LeadSortKey;
+  includeSummary?: boolean;
+  refresh?: boolean;
+}
+
+export interface LeadsPaginationMeta {
+  page: number;
+  pageSize: number;
+  totalItems: number;
+  totalPages: number;
+  hasNextPage: boolean;
+  hasPrevPage: boolean;
+}
+
+export interface LeadsSummaryMeta {
+  total: number;
+  withEmail: number;
+  emailRate: number;
+  highScore: number;
+  avgScore: number;
+  signalCounts: Record<OpportunitySignalId, number>;
+  duplicateClusterCount: number;
+  duplicateExtraCount: number;
+  cities: string[];
+  tags: string[];
+}
+
+export interface PaginatedLeadsResponse {
+  data: LeadRecord[];
+  pagination: LeadsPaginationMeta;
+  summary?: LeadsSummaryMeta;
+}
+
 export type PlanTier = 'free' | 'pro' | 'agency';
 
 export interface PlanLimits {

@@ -856,6 +856,7 @@ export function sandboxIngestExtensionBatch(params: {
   });
 
   return {
+    ownerId,
     campaignId: campaign.id,
     receivedCount: params.leads.length,
     insertedCount,

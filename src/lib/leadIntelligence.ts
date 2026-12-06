@@ -446,16 +446,16 @@ export function matchesSegmentFilters(
   if (filters.search && filters.search.trim()) {
     const q = filters.search.trim().toLowerCase();
     const hit =
-      lead.business_name.toLowerCase().includes(q) ||
-      lead.category.toLowerCase().includes(q) ||
-      lead.primary_email.toLowerCase().includes(q) ||
-      lead.phone.toLowerCase().includes(q) ||
-      lead.city.toLowerCase().includes(q) ||
-      lead.country.toLowerCase().includes(q) ||
-      lead.keyword.toLowerCase().includes(q) ||
-      lead.website.toLowerCase().includes(q) ||
+      (lead.business_name || '').toLowerCase().includes(q) ||
+      (lead.category || '').toLowerCase().includes(q) ||
+      (lead.primary_email || '').toLowerCase().includes(q) ||
+      (lead.phone || '').toLowerCase().includes(q) ||
+      (lead.city || '').toLowerCase().includes(q) ||
+      (lead.country || '').toLowerCase().includes(q) ||
+      (lead.keyword || '').toLowerCase().includes(q) ||
+      (lead.website || '').toLowerCase().includes(q) ||
       (lead.contact_page_url || '').toLowerCase().includes(q) ||
-      (lead.tags || []).some((t) => t.toLowerCase().includes(q));
+      (lead.tags || []).some((t) => (t || '').toLowerCase().includes(q));
     if (!hit) return false;
   }
   return true;

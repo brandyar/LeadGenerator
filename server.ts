@@ -81,6 +81,15 @@ import {
   sanitizeString,
 } from './server/validation.ts';
 import { buildExtensionZip } from './server/zipExtension.ts';
+import {
+  executeLeadsQuery,
+  filterAndSortLeads,
+  getCachedOwnerLeads,
+  invalidateOwnerLeadsCache,
+  parseLeadsQueryParams,
+  removeLeadsFromOwnerCache,
+  upsertLeadsInOwnerCache,
+} from './server/leadsQuery.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -161,6 +170,21 @@ async function getOwnerUsage(req: AuthedRequest) {
   return isDirectusConfigured()
     ? await directusGetAccountUsage(ownerId, req.authToken!, req.authUser?.plan)
     : sandboxGetAccountUsage(ownerId);
+}
+
+async function loadOwnerLeadsSnapshot(
+  ownerId: string,
+  userToken: string,
+  forceRefresh = false
+) {
+  return getCachedOwnerLeads(
+    ownerId,
+    async () =>
+      isDirectusConfigured()
+        ? await directusListLeads(ownerId, userToken, undefined, { fetchAll: true })
+        : sandboxListLeads(ownerId),
+    { forceRefresh }
+  );
 }
 
 function resolvePublicAppOrigin(req: Request): string | null {
@@ -684,26 +708,26 @@ async function createServer() {
           return;
         }
       }
+      invalidateOwnerLeadsCache(ownerId);
       res.json({ ok: true });
     } catch (err) {
       sendError(res, err, 'Failed to delete campaign.');
     }
   });
 
-  // Leads CRUD
+  // Leads CRUD (Standard Server-Side Paginated & Filterable)
   app.get('/api/leads', requireAuth, async (req: AuthedRequest, res) => {
     try {
       const ownerId = req.authUser!.id;
-      const campaignId =
-        typeof req.query.campaign_id === 'string' && req.query.campaign_id !== 'all'
-          ? req.query.campaign_id
-          : undefined;
-
-      const data = isDirectusConfigured()
-        ? await directusListLeads(ownerId, req.authToken!, campaignId)
-        : sandboxListLeads(ownerId, campaignId);
-
-      res.json({ data });
+      const parsed = parseLeadsQueryParams(req.query as Record<string, unknown>);
+      const snapshot = await loadOwnerLeadsSnapshot(
+        ownerId,
+        req.authToken!,
+        parsed.refresh
+      );
+      const result = executeLeadsQuery(snapshot, parsed);
+      res.setHeader('Cache-Control', 'no-store');
+      res.json(result);
     } catch (err) {
       sendError(res, err, 'Failed to load leads.');
     }
@@ -749,6 +773,7 @@ async function createServer() {
         ? await directusCreateLead(ownerId, req.authToken!, leadPayload)
         : sandboxCreateLead(ownerId, leadPayload);
 
+      upsertLeadsInOwnerCache(ownerId, [created]);
       res.status(201).json({ data: created });
     } catch (err) {
       sendError(res, err, 'Failed to save lead.');
@@ -791,6 +816,7 @@ async function createServer() {
         res.status(404).json({ error: 'Lead not found.' });
         return;
       }
+      upsertLeadsInOwnerCache(ownerId, [updated]);
       res.json({ data: updated });
     } catch (err) {
       sendError(res, err, 'Failed to update lead.');
@@ -815,6 +841,7 @@ async function createServer() {
           return;
         }
       }
+      removeLeadsFromOwnerCache(ownerId, [leadId]);
       res.json({ ok: true });
     } catch (err) {
       sendError(res, err, 'Failed to delete lead.');
@@ -858,6 +885,7 @@ async function createServer() {
         ? await directusBulkUpdateLeads(ownerId, req.authToken!, leadIds, patch)
         : sandboxBulkUpdateLeads(ownerId, leadIds, patch);
 
+      upsertLeadsInOwnerCache(ownerId, updated);
       res.json({ data: updated, updatedCount: updated.length });
     } catch (err) {
       sendError(res, err, 'Failed to bulk update leads.');
@@ -878,6 +906,7 @@ async function createServer() {
         ? await directusBulkDeleteLeads(ownerId, req.authToken!, leadIds)
         : sandboxBulkDeleteLeads(ownerId, leadIds);
 
+      removeLeadsFromOwnerCache(ownerId, leadIds);
       res.json({ ok: true, deletedCount });
     } catch (err) {
       sendError(res, err, 'Failed to bulk delete leads.');
@@ -892,6 +921,7 @@ async function createServer() {
         ? await directusDeduplicateLeads(ownerId, req.authToken!)
         : sandboxDeduplicateLeads(ownerId);
 
+      invalidateOwnerLeadsCache(ownerId);
       res.json({ ok: true, ...summary });
     } catch (err) {
       sendError(res, err, 'Failed to merge duplicate leads.');
@@ -914,21 +944,32 @@ async function createServer() {
       const isUnlimited = maxRows === null;
 
       const requestedIds = Array.isArray(req.body?.lead_ids)
-        ? sanitizeLeadIds(req.body.lead_ids, isUnlimited ? Number.MAX_SAFE_INTEGER : 5000)
+        ? sanitizeLeadIds(req.body.lead_ids, isUnlimited ? 50_000 : 5000)
         : [];
 
-      const ownedLeads = isDirectusConfigured()
-        ? await directusListLeads(ownerId, req.authToken!, campaignId, {
-            fetchAll: isUnlimited,
-          })
-        : sandboxListLeads(ownerId, campaignId);
+      const exportFilters =
+        req.body?.filters && typeof req.body.filters === 'object' && !Array.isArray(req.body.filters)
+          ? (sanitizeSegmentFilters(req.body.filters) as SavedSegmentFilters)
+          : null;
 
-      let targetLeads = ownedLeads;
+      const snapshot = await loadOwnerLeadsSnapshot(ownerId, req.authToken!, false);
+      const scopedLeads = campaignId
+        ? snapshot.leads.filter((lead) => lead.campaign_id === campaignId)
+        : snapshot.leads;
+
+      let targetLeads = scopedLeads;
       if (requestedIds.length > 0) {
         const orderIndex = new Map(requestedIds.map((id, idx) => [id, idx]));
-        targetLeads = ownedLeads
+        targetLeads = scopedLeads
           .filter((lead) => orderIndex.has(lead.id))
           .sort((a, b) => (orderIndex.get(a.id) ?? 0) - (orderIndex.get(b.id) ?? 0));
+      } else if (exportFilters) {
+        targetLeads = filterAndSortLeads(
+          scopedLeads,
+          snapshot.intelligenceById,
+          exportFilters,
+          exportFilters.sortBy || 'score_desc'
+        );
       }
 
       if (targetLeads.length === 0) {
@@ -1238,9 +1279,14 @@ async function createServer() {
             leads: sanitizedLeads,
           });
 
+      const { ownerId: syncedOwnerId, ...publicSyncResult } = result;
+      if (syncedOwnerId) {
+        invalidateOwnerLeadsCache(syncedOwnerId);
+      }
+
       res.status(200).json({
         ok: true,
-        ...result,
+        ...publicSyncResult,
       });
     } catch (err) {
       sendError(res, err, 'Failed to sync extension batch.');

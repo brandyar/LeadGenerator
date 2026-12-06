@@ -109,7 +109,12 @@ export function isDirectusConfigured(): boolean {
   return Boolean(getConfig().baseUrl);
 }
 
-async function directusRequest<T>(
+interface DirectusMeta {
+  filter_count?: number;
+  total_count?: number;
+}
+
+async function directusRequestWithMeta<T>(
   path: string,
   options: {
     method?: string;
@@ -117,7 +122,7 @@ async function directusRequest<T>(
     body?: unknown;
     useAdmin?: boolean;
   } = {}
-): Promise<T> {
+): Promise<{ data: T; meta?: DirectusMeta }> {
   const { baseUrl, adminToken } = getConfig();
   if (!baseUrl) {
     throw new Error('Cloud storage service is not configured.');
@@ -139,11 +144,12 @@ async function directusRequest<T>(
   });
 
   if (res.status === 204) {
-    return undefined as T;
+    return { data: undefined as T };
   }
 
   const payload = (await res.json().catch(() => ({}))) as {
     data?: T;
+    meta?: DirectusMeta;
     errors?: Array<{ message?: string }>;
   };
 
@@ -172,7 +178,20 @@ async function directusRequest<T>(
     throw err;
   }
 
-  return payload.data as T;
+  return { data: payload.data as T, meta: payload.meta };
+}
+
+async function directusRequest<T>(
+  path: string,
+  options: {
+    method?: string;
+    token?: string;
+    body?: unknown;
+    useAdmin?: boolean;
+  } = {}
+): Promise<T> {
+  const { data } = await directusRequestWithMeta<T>(path, options);
+  return data;
 }
 
 export async function checkDirectusHealth(): Promise<{
@@ -365,6 +384,62 @@ export async function directusGetUserPlanInfo(
   return { plan: 'free', monthlyLeadLimitOverride: null };
 }
 
+async function directusCountLeadsAggregate(
+  ownerId: string,
+  auth: { useAdmin: true } | { token: string },
+  monthStartIso: string
+): Promise<{ totalLeads: number; leadsThisMonth: number } | null> {
+  try {
+    const [totalRows, monthRows] = await Promise.all([
+      directusRequest<Array<{ count?: { id?: unknown } | unknown }>>(
+        `/items/leads?${new URLSearchParams({
+          'filter[owner_id][_eq]': ownerId,
+          'aggregate[count]': 'id',
+        }).toString()}`,
+        auth
+      ),
+      directusRequest<Array<{ count?: { id?: unknown } | unknown }>>(
+        `/items/leads?${new URLSearchParams({
+          'filter[owner_id][_eq]': ownerId,
+          'filter[date_created][_gte]': monthStartIso,
+          'aggregate[count]': 'id',
+        }).toString()}`,
+        auth
+      ).catch(() =>
+        directusRequest<Array<{ count?: { id?: unknown } | unknown }>>(
+          `/items/leads?${new URLSearchParams({
+            'filter[owner_id][_eq]': ownerId,
+            'filter[scraped_at][_gte]': monthStartIso,
+            'aggregate[count]': 'id',
+          }).toString()}`,
+          auth
+        )
+      ),
+    ]);
+
+    const extractCount = (rows: unknown): number | null => {
+      if (!Array.isArray(rows) || rows.length === 0) return null;
+      const first = rows[0] as Record<string, unknown> | undefined;
+      if (!first) return null;
+      const rawCount =
+        first.count && typeof first.count === 'object'
+          ? (first.count as Record<string, unknown>).id
+          : first.count;
+      const parsed = Number(rawCount);
+      return Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : null;
+    };
+
+    const totalLeads = extractCount(totalRows);
+    const leadsThisMonth = extractCount(monthRows);
+    if (totalLeads !== null && leadsThisMonth !== null) {
+      return { totalLeads, leadsThisMonth };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export async function directusGetAccountUsage(
   ownerId: string,
   userToken?: string,
@@ -377,31 +452,14 @@ export async function directusGetAccountUsage(
       ? { token: userToken }
       : { useAdmin: true as const };
 
-  const [planInfo, allLeads, allCampaigns, allTokens, segmentsResult] = await Promise.all([
+  const { startIso, startMs } = getMonthWindow();
+
+  const [planInfo, aggregateCounts, allCampaigns, allTokens, segmentsResult] = await Promise.all([
     directusGetUserPlanInfo(ownerId, userToken).catch(() => ({
       plan: normalizePlanTier(knownPlan),
       monthlyLeadLimitOverride: null,
     })),
-    directusRequest<Array<{ id?: string; date_created?: string; scraped_at?: string }>>(
-      `/items/leads?${new URLSearchParams({
-        'filter[owner_id][_eq]': ownerId,
-        fields: 'id,date_created,scraped_at',
-        limit: '-1',
-      }).toString()}`,
-      auth
-    ).catch(async () => {
-      const fallbackRows = await directusRequest<
-        Array<{ id?: string; date_created?: string; scraped_at?: string }>
-      >(
-        `/items/leads?${new URLSearchParams({
-          'filter[owner_id][_eq]': ownerId,
-          fields: 'id,scraped_at',
-          limit: '1000',
-        }).toString()}`,
-        auth
-      ).catch(() => []);
-      return Array.isArray(fallbackRows) ? fallbackRows : [];
-    }),
+    directusCountLeadsAggregate(ownerId, auth, startIso),
     directusRequest<Array<{ id?: string }>>(
       `/items/scrape_campaigns?${new URLSearchParams({
         'filter[owner_id][_eq]': ownerId,
@@ -428,13 +486,41 @@ export async function directusGetAccountUsage(
     ).catch(() => []),
   ]);
 
-  const { startMs } = getMonthWindow();
-  const safeLeads = Array.isArray(allLeads) ? allLeads : [];
-  let leadsThisMonth = 0;
-  for (const row of safeLeads) {
-    const ts = Date.parse(row?.date_created || row?.scraped_at || '');
-    if (!Number.isNaN(ts) && ts >= startMs) {
-      leadsThisMonth += 1;
+  let totalLeads = aggregateCounts?.totalLeads ?? 0;
+  let leadsThisMonth = aggregateCounts?.leadsThisMonth ?? 0;
+
+  if (!aggregateCounts) {
+    const allLeads = await directusRequest<
+      Array<{ id?: string; date_created?: string; scraped_at?: string }>
+    >(
+      `/items/leads?${new URLSearchParams({
+        'filter[owner_id][_eq]': ownerId,
+        fields: 'id,date_created,scraped_at',
+        limit: '-1',
+      }).toString()}`,
+      auth
+    ).catch(async () => {
+      const fallbackRows = await directusRequest<
+        Array<{ id?: string; date_created?: string; scraped_at?: string }>
+      >(
+        `/items/leads?${new URLSearchParams({
+          'filter[owner_id][_eq]': ownerId,
+          fields: 'id,scraped_at',
+          limit: '1000',
+        }).toString()}`,
+        auth
+      ).catch(() => []);
+      return Array.isArray(fallbackRows) ? fallbackRows : [];
+    });
+
+    const safeLeads = Array.isArray(allLeads) ? allLeads : [];
+    totalLeads = safeLeads.length;
+    leadsThisMonth = 0;
+    for (const row of safeLeads) {
+      const ts = Date.parse(row?.date_created || row?.scraped_at || '');
+      if (!Number.isNaN(ts) && ts >= startMs) {
+        leadsThisMonth += 1;
+      }
     }
   }
 
@@ -446,7 +532,7 @@ export async function directusGetAccountUsage(
     plan: planInfo.plan || knownPlan,
     monthlyLeadLimitOverride: planInfo.monthlyLeadLimitOverride,
     leadsThisMonth,
-    totalLeads: safeLeads.length,
+    totalLeads,
     campaignsCount: Array.isArray(allCampaigns) ? allCampaigns.length : 0,
     activeTokens,
     savedViewsCount: Array.isArray(segmentsResult) ? segmentsResult.length : 0,
@@ -643,52 +729,138 @@ export async function directusListLeads(
   options?: { fetchAll?: boolean }
 ): Promise<LeadRecord[]> {
   const PAGE_SIZE = 500;
+  const MAX_TOTAL_ROWS = 50_000;
+  const PARALLEL_BATCH_CONCURRENCY = 3;
   const fetchAll = Boolean(options?.fetchAll);
-  const allItems: LeadRecord[] = [];
+  const auth = getServiceAuth(userToken);
+
   let useSort = true;
-  let offset = 0;
+  let useMeta = true;
 
-  while (true) {
-    const query = new URLSearchParams({
-      'filter[owner_id][_eq]': ownerId,
-      limit: String(PAGE_SIZE),
-      offset: String(offset),
-    });
-    if (useSort) {
-      query.set('sort', '-date_created');
-    }
-    if (campaignId && isValidId(campaignId)) {
-      query.set('filter[campaign_id][_eq]', campaignId);
-    }
-
-    let items: LeadRecord[] | undefined;
-    try {
-      items = await directusRequest<LeadRecord[]>(`/items/leads?${query.toString()}`, {
-        ...getServiceAuth(userToken),
+  const fetchChunk = async (
+    offset: number,
+    includeMeta: boolean
+  ): Promise<{ items: LeadRecord[]; filterCount: number | null }> => {
+    const buildQuery = (withSort: boolean, withMeta: boolean) => {
+      const query = new URLSearchParams({
+        'filter[owner_id][_eq]': ownerId,
+        limit: String(PAGE_SIZE),
+        offset: String(offset),
       });
+      if (withSort) {
+        query.set('sort', '-date_created,id');
+      }
+      if (withMeta) {
+        query.set('meta', 'filter_count');
+      }
+      if (campaignId && isValidId(campaignId)) {
+        query.set('filter[campaign_id][_eq]', campaignId);
+      }
+      return query;
+    };
+
+    const run = async (withSort: boolean, withMeta: boolean) => {
+      const res = await directusRequestWithMeta<LeadRecord[]>(
+        `/items/leads?${buildQuery(withSort, withMeta).toString()}`,
+        { ...auth }
+      );
+      const items = Array.isArray(res.data) ? res.data : [];
+      const rawCount = res.meta?.filter_count;
+      const filterCount =
+        typeof rawCount === 'number' && Number.isFinite(rawCount) && rawCount >= 0
+          ? rawCount
+          : null;
+      return { items, filterCount };
+    };
+
+    try {
+      return await run(useSort, includeMeta && useMeta);
     } catch (err) {
       const status = (err as { status?: number })?.status;
-      if (useSort && (status === 400 || status === 403)) {
+      if (status !== 400 && status !== 403) throw err;
+
+      // Retry without meta if meta permission is restricted
+      if (includeMeta && useMeta) {
+        useMeta = false;
+        try {
+          return await run(useSort, false);
+        } catch (err2) {
+          const status2 = (err2 as { status?: number })?.status;
+          if (status2 !== 400 && status2 !== 403) throw err2;
+        }
+      }
+
+      // Retry without sort if date_created sort is restricted
+      if (useSort) {
         useSort = false;
-        query.delete('sort');
-        items = await directusRequest<LeadRecord[]>(`/items/leads?${query.toString()}`, {
-          ...getServiceAuth(userToken),
-        });
-      } else {
-        throw err;
+        return await run(false, false);
       }
+      throw err;
+    }
+  };
+
+  const first = await fetchChunk(0, fetchAll);
+  if (first.items.length === 0) return [];
+
+  const allItems: LeadRecord[] = [];
+  const seenIds = new Set<string>();
+  const appendItems = (rows: LeadRecord[]) => {
+    for (const item of rows) {
+      if (!item || typeof item !== 'object') continue;
+      if (item.id && seenIds.has(item.id)) continue;
+      if (item.id) seenIds.add(item.id);
+      allItems.push(normalizeLeadRecord(item));
+    }
+  };
+
+  appendItems(first.items);
+  if (!fetchAll) return allItems;
+
+  const effectiveBatchSize = first.items.length;
+  const knownTotal =
+    first.filterCount !== null ? Math.min(first.filterCount, MAX_TOTAL_ROWS) : null;
+
+  if (knownTotal !== null) {
+    if (allItems.length >= knownTotal || effectiveBatchSize === 0) {
+      return allItems;
+    }
+    const remainingOffsets: number[] = [];
+    for (let nextOffset = effectiveBatchSize; nextOffset < knownTotal; nextOffset += effectiveBatchSize) {
+      remainingOffsets.push(nextOffset);
     }
 
-    if (!Array.isArray(items) || items.length === 0) break;
-
-    for (const item of items) {
-      if (item && typeof item === 'object') {
-        allItems.push(normalizeLeadRecord(item));
+    for (let i = 0; i < remainingOffsets.length; i += PARALLEL_BATCH_CONCURRENCY) {
+      const wave = remainingOffsets.slice(i, i + PARALLEL_BATCH_CONCURRENCY);
+      const waveResults = await Promise.all(wave.map((off) => fetchChunk(off, false)));
+      let anyEmpty = false;
+      for (const chunk of waveResults) {
+        if (chunk.items.length === 0) {
+          anyEmpty = true;
+        } else {
+          appendItems(chunk.items);
+        }
       }
+      if (anyEmpty || allItems.length >= knownTotal) break;
     }
 
-    if (!fetchAll || items.length < PAGE_SIZE) break;
-    offset += PAGE_SIZE;
+    return allItems;
+  }
+
+  // Fallback when Directus does not return meta.filter_count:
+  // page sequentially using the actual returned batch size (handles custom QUERY_LIMIT_MAX caps).
+  let offset = effectiveBatchSize;
+  while (allItems.length < MAX_TOTAL_ROWS) {
+    if (effectiveBatchSize < PAGE_SIZE && effectiveBatchSize < 100) {
+      // Clearly reached the end on the first page (not a standard Directus 100/500 cap)
+      break;
+    }
+    const next = await fetchChunk(offset, false);
+    if (next.items.length === 0) break;
+    const prevCount = allItems.length;
+    appendItems(next.items);
+    if (allItems.length === prevCount) break;
+    offset += next.items.length;
+    if (next.items.length < effectiveBatchSize) break;
   }
 
   return allItems;
@@ -731,11 +903,15 @@ export async function directusUpdateLead(
     throw err;
   }
 
-  return directusRequest<LeadRecord>(`/items/leads/${encodeURIComponent(leadId)}`, {
-    method: 'PATCH',
-    ...getServiceAuth(userToken),
-    body: patch,
-  });
+  const updated = await directusRequest<LeadRecord>(
+    `/items/leads/${encodeURIComponent(leadId)}`,
+    {
+      method: 'PATCH',
+      ...getServiceAuth(userToken),
+      body: patch,
+    }
+  );
+  return normalizeLeadRecord(updated);
 }
 
 export async function directusDeleteLead(
@@ -872,16 +1048,9 @@ export async function directusDeduplicateLeads(
   remainingCount: number;
 }> {
   const auth = getServiceAuth(userToken);
-  const query = new URLSearchParams({
-    'filter[owner_id][_eq]': ownerId,
-    limit: '1000',
+  const ownerLeads = await directusListLeads(ownerId, userToken, undefined, {
+    fetchAll: true,
   });
-  const rows = await directusRequest<LeadRecord[]>(`/items/leads?${query.toString()}`, {
-    ...auth,
-  });
-  const ownerLeads = Array.isArray(rows)
-    ? rows.map((item) => normalizeLeadRecord(item))
-    : [];
 
   const clusters = findDuplicateLeadClusters(ownerLeads);
   let removedCount = 0;
@@ -1203,6 +1372,7 @@ export async function directusIngestExtensionBatch(params: {
     >
   >;
 }): Promise<{
+  ownerId: string;
   campaignId: string;
   receivedCount: number;
   insertedCount: number;
@@ -1469,6 +1639,7 @@ export async function directusIngestExtensionBatch(params: {
   });
 
   return {
+    ownerId,
     campaignId: campaign.id,
     receivedCount: params.leads.length,
     insertedCount,

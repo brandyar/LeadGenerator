@@ -219,6 +219,14 @@ const MESSAGES = {
     'leads.saveLead': 'Save Lead',
     'leads.createLeadFail': 'Failed to create lead.',
     'leads.closeModal': 'Close modal',
+    'leads.paginationShowing': 'Showing {from}–{to} of {total} leads',
+    'leads.paginationPerPage': 'Per page',
+    'leads.paginationPageOf': 'Page {page} of {totalPages}',
+    'leads.paginationFirst': 'First page',
+    'leads.paginationPrev': 'Previous page',
+    'leads.paginationNext': 'Next page',
+    'leads.paginationLast': 'Last page',
+    'leads.paginationLoading': 'Loading...',
 
     // Lead Drawer
     'drawer.closeAria': 'Close lead details',
@@ -568,6 +576,14 @@ const MESSAGES = {
     'leads.saveLead': 'ذخیره لید',
     'leads.createLeadFail': 'ثبت لید جدید با خطا مواجه شد.',
     'leads.closeModal': 'بستن پنجره',
+    'leads.paginationShowing': 'نمایش {from} تا {to} از {total} لید',
+    'leads.paginationPerPage': 'تعداد در صفحه',
+    'leads.paginationPageOf': 'صفحه {page} از {totalPages}',
+    'leads.paginationFirst': 'صفحه اول',
+    'leads.paginationPrev': 'صفحه قبلی',
+    'leads.paginationNext': 'صفحه بعدی',
+    'leads.paginationLast': 'صفحه آخر',
+    'leads.paginationLoading': 'در حال بارگذاری...',
 
     // Lead Drawer
     'drawer.closeAria': 'بستن جزئیات لید',

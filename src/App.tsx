@@ -7,6 +7,9 @@ import type {
   ExtensionTokenRecord,
   LeadRecord,
   LeadStatus,
+  LeadsPaginationMeta,
+  LeadsQueryParams,
+  LeadsSummaryMeta,
   SavedSegmentFilters,
   SavedSegmentRecord,
   ScrapeCampaign,
@@ -47,6 +50,31 @@ import { ExtensionSyncView } from './components/ExtensionSyncView';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { LanguageToggle, useI18n } from './lib/i18n';
 
+const DEFAULT_LEADS_QUERY: LeadsQueryParams = {
+  page: 1,
+  pageSize: 50,
+  campaignId: 'all',
+  search: '',
+  status: 'all',
+  signal: 'all',
+  city: 'all',
+  tag: 'all',
+  ratingFilter: 'all',
+  hasEmail: false,
+  hasWebsite: false,
+  hasPhone: false,
+  sortBy: 'score_desc',
+};
+
+const DEFAULT_LEADS_PAGINATION: LeadsPaginationMeta = {
+  page: 1,
+  pageSize: 50,
+  totalItems: 0,
+  totalPages: 1,
+  hasNextPage: false,
+  hasPrevPage: false,
+};
+
 export default function App() {
   const { t, getPlanLabel } = useI18n();
   const [user, setUser] = useState<CloudUser | null>(null);
@@ -65,15 +93,20 @@ export default function App() {
 
   const [campaigns, setCampaigns] = useState<ScrapeCampaign[]>([]);
   const [leads, setLeads] = useState<LeadRecord[]>([]);
+  const [leadsPagination, setLeadsPagination] = useState<LeadsPaginationMeta>(
+    DEFAULT_LEADS_PAGINATION
+  );
+  const [leadsSummary, setLeadsSummary] = useState<LeadsSummaryMeta | null>(null);
+  const [leadsQuery, setLeadsQuery] = useState<LeadsQueryParams>(DEFAULT_LEADS_QUERY);
   const [tokens, setTokens] = useState<ExtensionTokenRecord[]>([]);
   const [syncLogs, setSyncLogs] = useState<SyncLogRecord[]>([]);
   const [segments, setSegments] = useState<SavedSegmentRecord[]>([]);
   const [segmentsCloudBacked, setSegmentsCloudBacked] = useState(true);
   const [accountUsage, setAccountUsage] = useState<AccountUsageSummary | null>(null);
 
-  const [selectedCampaignId, setSelectedCampaignId] = useState<string>('all');
   const [selectedLead, setSelectedLead] = useState<LeadRecord | null>(null);
   const [loadingData, setLoadingData] = useState(false);
+  const [loadingLeads, setLoadingLeads] = useState(false);
   const [downloadingExtension, setDownloadingExtension] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [pendingExtState, setPendingExtState] = useState<string | null>(() => {
@@ -87,6 +120,9 @@ export default function App() {
 
   const userRef = useRef<CloudUser | null>(null);
   userRef.current = user;
+  const leadsQueryRef = useRef<LeadsQueryParams>(leadsQuery);
+  leadsQueryRef.current = leadsQuery;
+  const leadsAbortRef = useRef<AbortController | null>(null);
   const sessionBootstrappedRef = useRef(false);
   const pendingExtStateRef = useRef<string | null>(pendingExtState);
   pendingExtStateRef.current = pendingExtState;
@@ -231,18 +267,90 @@ export default function App() {
     }
   }, []);
 
+  const fetchLeadsPage = useCallback(
+    async (
+      query: LeadsQueryParams,
+      options: { includeSummary?: boolean; refresh?: boolean; silent?: boolean } = {}
+    ) => {
+      leadsAbortRef.current?.abort();
+      const controller = new AbortController();
+      leadsAbortRef.current = controller;
+
+      if (!options.silent) {
+        setLoadingLeads(true);
+      }
+
+      try {
+        const res = await fetchLeads(
+          {
+            ...query,
+            includeSummary: options.includeSummary ?? false,
+            refresh: options.refresh ?? false,
+          },
+          controller.signal
+        );
+        if (controller.signal.aborted) return;
+
+        const rows = Array.isArray(res?.data)
+          ? res.data.filter((item): item is LeadRecord =>
+              Boolean(item && typeof item === 'object')
+            )
+          : [];
+        setLeads(rows);
+        if (res?.pagination) {
+          setLeadsPagination(res.pagination);
+          if (res.pagination.page !== (query.page ?? 1)) {
+            setLeadsQuery((prev) =>
+              prev.page === res.pagination.page
+                ? prev
+                : { ...prev, page: res.pagination.page }
+            );
+          }
+        }
+        if (res?.summary) {
+          setLeadsSummary(res.summary);
+        }
+      } catch (err) {
+        if ((err as { name?: string })?.name === 'AbortError') return;
+        if (!options.silent) {
+          notify(err instanceof Error ? err.message : t('toast.loadLeadsFail'));
+        }
+      } finally {
+        if (leadsAbortRef.current === controller) {
+          leadsAbortRef.current = null;
+          setLoadingLeads(false);
+        }
+      }
+    },
+    [notify, t]
+  );
+
   const loadWorkspaceData = useCallback(
-    async (campaignFilter = selectedCampaignId) => {
+    async (options: { queryOverride?: LeadsQueryParams; refresh?: boolean } = {}) => {
+      const targetQuery = options.queryOverride ?? leadsQueryRef.current;
+      leadsAbortRef.current?.abort();
+      const controller = new AbortController();
+      leadsAbortRef.current = controller;
+
       setLoadingData(true);
       try {
         const [campRes, leadRes, tokenRes, logRes, segRes, usageRes] = await Promise.allSettled([
           fetchCampaigns(),
-          fetchLeads(campaignFilter),
+          fetchLeads(
+            {
+              ...targetQuery,
+              includeSummary: true,
+              refresh: Boolean(options.refresh),
+            },
+            controller.signal
+          ),
           fetchExtensionTokens(),
           fetchSyncLogs(),
           fetchSavedSegments(),
           fetchAccountUsage(),
         ]);
+
+        if (controller.signal.aborted) return;
 
         const errors: string[] = [];
 
@@ -266,7 +374,13 @@ export default function App() {
               )
             : [];
           setLeads(rows);
-        } else {
+          if (leadRes.value?.pagination) {
+            setLeadsPagination(leadRes.value.pagination);
+          }
+          if (leadRes.value?.summary) {
+            setLeadsSummary(leadRes.value.summary);
+          }
+        } else if ((leadRes.reason as { name?: string })?.name !== 'AbortError') {
           errors.push(
             leadRes.reason instanceof Error ? leadRes.reason.message : t('toast.loadLeadsFail')
           );
@@ -310,10 +424,13 @@ export default function App() {
           notify(errors[0]);
         }
       } finally {
+        if (leadsAbortRef.current === controller) {
+          leadsAbortRef.current = null;
+        }
         setLoadingData(false);
       }
     },
-    [selectedCampaignId, notify, readLocalSegments, t]
+    [notify, readLocalSegments, t]
   );
 
   // Restore existing HttpOnly cookie session on initial load / refresh
@@ -328,7 +445,7 @@ export default function App() {
         if (cancelled) return;
         if (session?.user) {
           setUser(session.user);
-          void loadWorkspaceData('all');
+          void loadWorkspaceData({ queryOverride: DEFAULT_LEADS_QUERY, refresh: false });
           if (pendingExtStateRef.current) {
             void pairExtensionWithState(pendingExtStateRef.current, session.user);
           }
@@ -348,17 +465,24 @@ export default function App() {
   function handleAuthenticated(accessToken: string, authedUser: CloudUser) {
     setAuthToken(accessToken);
     setUser(authedUser);
-    loadWorkspaceData('all');
+    setLeadsQuery(DEFAULT_LEADS_QUERY);
+    leadsQueryRef.current = DEFAULT_LEADS_QUERY;
+    void loadWorkspaceData({ queryOverride: DEFAULT_LEADS_QUERY, refresh: false });
     if (pendingExtState) {
       void pairExtensionWithState(pendingExtState, authedUser);
     }
   }
 
   async function handleLogout() {
+    leadsAbortRef.current?.abort();
     await logoutAccount().catch(() => {});
     setAuthToken(null);
     setUser(null);
     setLeads([]);
+    setLeadsPagination(DEFAULT_LEADS_PAGINATION);
+    setLeadsSummary(null);
+    setLeadsQuery(DEFAULT_LEADS_QUERY);
+    leadsQueryRef.current = DEFAULT_LEADS_QUERY;
     setCampaigns([]);
     setTokens([]);
     setSyncLogs([]);
@@ -379,14 +503,34 @@ export default function App() {
     }
   }
 
-  async function handleSelectCampaignFilter(campaignId: string) {
-    setSelectedCampaignId(campaignId);
-    try {
-      const leadRes = await fetchLeads(campaignId);
-      setLeads(leadRes.data);
-    } catch (err) {
-      notify(err instanceof Error ? err.message : t('toast.filterCampaignFail'));
-    }
+  const handleLeadsQueryChange = useCallback(
+    (
+      patch: Partial<LeadsQueryParams>,
+      options?: { includeSummary?: boolean; replace?: boolean }
+    ) => {
+      const base = options?.replace ? DEFAULT_LEADS_QUERY : leadsQueryRef.current;
+      const isCampaignChange =
+        patch.campaignId !== undefined && patch.campaignId !== base.campaignId;
+      const nextPage =
+        patch.page !== undefined ? Math.max(1, Math.floor(patch.page)) : 1;
+
+      const nextQuery: LeadsQueryParams = {
+        ...base,
+        ...patch,
+        page: nextPage,
+      };
+      setLeadsQuery(nextQuery);
+      leadsQueryRef.current = nextQuery;
+
+      void fetchLeadsPage(nextQuery, {
+        includeSummary: options?.includeSummary ?? isCampaignChange,
+      });
+    },
+    [fetchLeadsPage]
+  );
+
+  function handleSelectCampaignFilter(campaignId: string) {
+    handleLeadsQueryChange({ campaignId, page: 1 }, { includeSummary: true });
   }
 
   async function handleUpdateLeadStatus(leadId: string, status: LeadStatus) {
@@ -394,6 +538,9 @@ export default function App() {
       const { data: updated } = await updateLead(leadId, { lead_status: status });
       setLeads((prev) => prev.map((l) => (l.id === leadId ? updated : l)));
       setSelectedLead((prev) => (prev?.id === leadId ? updated : prev));
+      if (leadsQueryRef.current.status && leadsQueryRef.current.status !== 'all') {
+        void fetchLeadsPage(leadsQueryRef.current, { includeSummary: false, silent: true });
+      }
       notify(t('toast.leadStageUpdated'));
     } catch (err) {
       notify(err instanceof Error ? err.message : t('toast.leadStageFail'));
@@ -408,6 +555,15 @@ export default function App() {
       const { data: updated } = await updateLead(leadId, patch);
       setLeads((prev) => prev.map((l) => (l.id === leadId ? updated : l)));
       setSelectedLead(updated);
+      const needsRefresh =
+        patch.tags !== undefined ||
+        (leadsQueryRef.current.status && leadsQueryRef.current.status !== 'all');
+      if (needsRefresh) {
+        void fetchLeadsPage(leadsQueryRef.current, {
+          includeSummary: patch.tags !== undefined,
+          silent: true,
+        });
+      }
       notify(t('toast.leadDetailsSaved'));
     } catch (err) {
       notify(err instanceof Error ? err.message : t('toast.saveChangesFail'));
@@ -417,10 +573,13 @@ export default function App() {
   async function handleDeleteLead(leadId: string) {
     try {
       await deleteLead(leadId);
-      setLeads((prev) => prev.filter((l) => l.id !== leadId));
       setSelectedLead(null);
-      const campRes = await fetchCampaigns();
-      setCampaigns(campRes.data);
+      await Promise.all([
+        fetchLeadsPage(leadsQueryRef.current, { includeSummary: true, silent: true }),
+        fetchCampaigns()
+          .then((campRes) => setCampaigns(campRes.data))
+          .catch(() => {}),
+      ]);
       void refreshAccountUsage();
       notify(t('toast.leadDeleted'));
     } catch (err) {
@@ -439,6 +598,10 @@ export default function App() {
       const updatedMap = new Map(res.data.map((item) => [item.id, item]));
       setLeads((prev) => prev.map((l) => updatedMap.get(l.id) ?? l));
       setSelectedLead((prev) => (prev ? updatedMap.get(prev.id) ?? prev : null));
+      void fetchLeadsPage(leadsQueryRef.current, {
+        includeSummary: Boolean(payload.add_tag || payload.remove_tag),
+        silent: true,
+      });
       notify(t('toast.bulkUpdated', { count: res.updatedCount }));
     } catch (err) {
       notify(err instanceof Error ? err.message : t('toast.bulkUpdateFail'));
@@ -450,10 +613,15 @@ export default function App() {
     try {
       const res = await bulkDeleteLeads(leadIds);
       const deletedSet = new Set(leadIds);
-      setLeads((prev) => prev.filter((l) => !deletedSet.has(l.id)));
       setSelectedLead((prev) => (prev && deletedSet.has(prev.id) ? null : prev));
-      const campRes = await fetchCampaigns().catch(() => null);
-      if (campRes?.data) setCampaigns(campRes.data);
+      await Promise.all([
+        fetchLeadsPage(leadsQueryRef.current, { includeSummary: true, silent: true }),
+        fetchCampaigns()
+          .then((campRes) => {
+            if (campRes?.data) setCampaigns(campRes.data);
+          })
+          .catch(() => {}),
+      ]);
       void refreshAccountUsage();
       notify(t('toast.bulkDeleted', { count: res.deletedCount }));
     } catch (err) {
@@ -465,7 +633,7 @@ export default function App() {
   async function handleDeduplicateLeads() {
     try {
       const res = await deduplicateLeads();
-      await loadWorkspaceData(selectedCampaignId);
+      await loadWorkspaceData({ refresh: false });
       if (res.removedCount > 0) {
         notify(
           t('toast.dedupeMerged', {
@@ -532,12 +700,17 @@ export default function App() {
     }
   }
 
-  async function handleExportLeadsCsv(leadIds: string[], filenamePrefix?: string) {
+  async function handleExportLeadsCsv(options: {
+    leadIds?: string[];
+    filters?: SavedSegmentFilters;
+    filenamePrefix?: string;
+  }) {
     try {
       const result = await downloadServerLeadsCsv({
-        leadIds,
-        campaignId: selectedCampaignId,
-        filenamePrefix,
+        leadIds: options.leadIds,
+        campaignId: leadsQueryRef.current.campaignId || 'all',
+        filters: options.filters,
+        filenamePrefix: options.filenamePrefix,
       });
       if (result.truncated) {
         notify(
@@ -559,10 +732,17 @@ export default function App() {
   async function handleCreateLead(
     payload: ExtensionSyncLeadInput & { campaign_id?: string | null; notes?: string }
   ) {
-    const { data: created } = await createLead(payload);
-    setLeads((prev) => [created, ...prev]);
-    const campRes = await fetchCampaigns();
-    setCampaigns(campRes.data);
+    await createLead(payload);
+    await Promise.all([
+      fetchLeadsPage(
+        { ...leadsQueryRef.current, page: 1 },
+        { includeSummary: true, silent: true }
+      ),
+      fetchCampaigns()
+        .then((campRes) => setCampaigns(campRes.data))
+        .catch(() => {}),
+    ]);
+    setLeadsQuery((prev) => ({ ...prev, page: 1 }));
     void refreshAccountUsage();
     notify(t('toast.leadAdded'));
   }
@@ -578,10 +758,8 @@ export default function App() {
     try {
       await deleteCampaign(id);
       setCampaigns((prev) => prev.filter((c) => c.id !== id));
-      if (selectedCampaignId === id) {
-        setSelectedCampaignId('all');
-        const leadRes = await fetchLeads('all');
-        setLeads(leadRes.data);
+      if (leadsQueryRef.current.campaignId === id) {
+        handleLeadsQueryChange({ campaignId: 'all', page: 1 }, { includeSummary: true });
       }
       void refreshAccountUsage();
       notify(t('toast.campaignDeleted'));
@@ -657,7 +835,9 @@ export default function App() {
         onSelectSection={setActiveSection}
         user={user}
         accountUsage={accountUsage}
-        leadsCount={leads.length}
+        leadsCount={
+          accountUsage?.total_leads ?? leadsSummary?.total ?? leadsPagination.totalItems
+        }
         campaignsCount={campaigns.length}
         downloadingExtension={downloadingExtension}
         onDownloadExtension={handleDownloadExtension}
@@ -693,7 +873,7 @@ export default function App() {
             <LanguageToggle />
             <button
               type="button"
-              onClick={() => loadWorkspaceData(selectedCampaignId)}
+              onClick={() => void loadWorkspaceData({ refresh: true })}
               disabled={loadingData}
               className="h-9 px-3.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-50 transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
             >
@@ -713,12 +893,15 @@ export default function App() {
             {activeSection === 'leads' && (
               <LeadsView
                 leads={leads}
+                pagination={leadsPagination}
+                summary={leadsSummary}
+                query={leadsQuery}
+                onQueryChange={handleLeadsQueryChange}
                 campaigns={campaigns}
                 segments={segments}
                 accountUsage={accountUsage}
-                selectedCampaignId={selectedCampaignId}
-                onSelectCampaign={handleSelectCampaignFilter}
                 loading={loadingData}
+                loadingLeads={loadingLeads}
                 onSelectLead={setSelectedLead}
                 onUpdateStatus={handleUpdateLeadStatus}
                 onBulkUpdateLeads={handleBulkUpdateLeads}
@@ -756,7 +939,7 @@ export default function App() {
                 onCreateToken={handleCreateToken}
                 onRevokeToken={handleRevokeToken}
                 onAfterSyncTest={async () => {
-                  await loadWorkspaceData(selectedCampaignId);
+                  await loadWorkspaceData({ refresh: false });
                   notify(t('toast.testBatchSynced'));
                 }}
               />

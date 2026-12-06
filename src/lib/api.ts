@@ -5,6 +5,8 @@ import type {
   ExtensionTokenRecord,
   LeadRecord,
   LeadStatus,
+  LeadsQueryParams,
+  PaginatedLeadsResponse,
   SavedSegmentFilters,
   SavedSegmentRecord,
   ScrapeCampaign,
@@ -29,6 +31,7 @@ async function apiRequest<T>(
     method?: string;
     body?: unknown;
     customToken?: string;
+    signal?: AbortSignal;
   } = {}
 ): Promise<T> {
   const headers: Record<string, string> = {
@@ -46,6 +49,7 @@ async function apiRequest<T>(
     credentials: 'same-origin',
     headers,
     body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+    signal: options.signal,
   });
 
   const data = await res.json().catch(() => ({}));
@@ -141,12 +145,57 @@ export function deleteCampaign(id: string): Promise<{ ok: boolean }> {
   return apiRequest(`/api/campaigns/${encodeURIComponent(id)}`, { method: 'DELETE' });
 }
 
-export function fetchLeads(campaignId?: string): Promise<{ data: LeadRecord[] }> {
-  const qs =
-    campaignId && campaignId !== 'all'
-      ? `?campaign_id=${encodeURIComponent(campaignId)}`
-      : '';
-  return apiRequest(`/api/leads${qs}`);
+export function fetchLeads(
+  params: LeadsQueryParams = {},
+  signal?: AbortSignal
+): Promise<PaginatedLeadsResponse> {
+  const qs = new URLSearchParams();
+  qs.set('page', String(params.page && params.page > 0 ? Math.floor(params.page) : 1));
+  qs.set('page_size', String(params.pageSize && params.pageSize > 0 ? Math.floor(params.pageSize) : 50));
+
+  if (params.campaignId && params.campaignId !== 'all') {
+    qs.set('campaign_id', params.campaignId);
+  }
+  if (params.search && params.search.trim()) {
+    qs.set('search', params.search.trim());
+  }
+  if (params.status && params.status !== 'all') {
+    qs.set('status', params.status);
+  }
+  if (params.signal && params.signal !== 'all') {
+    qs.set('signal', params.signal);
+  }
+  if (params.city && params.city !== 'all') {
+    qs.set('city', params.city);
+  }
+  if (params.tag && params.tag !== 'all') {
+    qs.set('tag', params.tag);
+  }
+  if (params.ratingFilter && params.ratingFilter !== 'all') {
+    qs.set('rating', params.ratingFilter);
+  }
+  if (params.hasEmail) {
+    qs.set('has_email', '1');
+  }
+  if (params.hasWebsite) {
+    qs.set('has_website', '1');
+  }
+  if (params.hasPhone) {
+    qs.set('has_phone', '1');
+  }
+  if (params.sortBy) {
+    qs.set('sort', params.sortBy);
+  }
+  if (params.includeSummary === false) {
+    qs.set('include_summary', '0');
+  } else if (params.includeSummary === true) {
+    qs.set('include_summary', '1');
+  }
+  if (params.refresh) {
+    qs.set('refresh', '1');
+  }
+
+  return apiRequest(`/api/leads?${qs.toString()}`, { signal });
 }
 
 export function createLead(
@@ -305,6 +354,7 @@ export function formatShortDate(iso: string | null | undefined): string {
 export async function downloadServerLeadsCsv(params: {
   leadIds?: string[];
   campaignId?: string;
+  filters?: SavedSegmentFilters;
   filenamePrefix?: string;
 }): Promise<{
   exportedCount: number;
@@ -328,6 +378,7 @@ export async function downloadServerLeadsCsv(params: {
     body: JSON.stringify({
       lead_ids: params.leadIds,
       campaign_id: params.campaignId,
+      filters: params.filters,
     }),
   });
 
