@@ -75,6 +75,7 @@ import {
   generateExtensionToken,
   hashToken,
   isValidId,
+  normalizeValidId,
   sanitizeLeadIds,
   sanitizeLeadInput,
   sanitizeSegmentFilters,
@@ -84,8 +85,10 @@ import { buildExtensionZip } from './server/zipExtension.ts';
 import {
   executeLeadsQuery,
   filterAndSortLeads,
+  getCachedOwnerCampaignLeads,
   getCachedOwnerLeads,
   invalidateOwnerLeadsCache,
+  matchesCampaignId,
   parseLeadsQueryParams,
   removeLeadsFromOwnerCache,
   upsertLeadsInOwnerCache,
@@ -183,6 +186,23 @@ async function loadOwnerLeadsSnapshot(
       isDirectusConfigured()
         ? await directusListLeads(ownerId, userToken, undefined, { fetchAll: true })
         : sandboxListLeads(ownerId),
+    { forceRefresh }
+  );
+}
+
+async function loadOwnerCampaignLeadsSnapshot(
+  ownerId: string,
+  userToken: string,
+  campaignId: string,
+  forceRefresh = false
+) {
+  return getCachedOwnerCampaignLeads(
+    ownerId,
+    campaignId,
+    async () =>
+      isDirectusConfigured()
+        ? await directusListLeads(ownerId, userToken, campaignId, { fetchAll: true })
+        : sandboxListLeads(ownerId, campaignId),
     { forceRefresh }
   );
 }
@@ -691,6 +711,7 @@ async function createServer() {
   });
 
   app.delete('/api/campaigns/:id', requireAuth, async (req: AuthedRequest, res) => {
+    if (!enforceRateLimit(res, `camp:del:${req.authUser!.id}`, 20, 60_000)) return;
     try {
       const campaignId = req.params.id;
       if (!isValidId(campaignId)) {
@@ -698,18 +719,31 @@ async function createServer() {
         return;
       }
 
+      const rawDeleteLeads = req.query?.delete_leads ?? req.body?.delete_leads;
+      const deleteLeads =
+        rawDeleteLeads === true || rawDeleteLeads === 'true' || rawDeleteLeads === '1';
+
       const ownerId = req.authUser!.id;
+      let deletedLeadsCount = 0;
+      let detachedLeadsCount = 0;
+
       if (isDirectusConfigured()) {
-        await directusDeleteCampaign(ownerId, req.authToken!, campaignId);
+        const result = await directusDeleteCampaign(ownerId, req.authToken!, campaignId, {
+          deleteLeads,
+        });
+        deletedLeadsCount = result.deletedLeadsCount;
+        detachedLeadsCount = result.detachedLeadsCount;
       } else {
-        const deleted = sandboxDeleteCampaign(ownerId, campaignId);
-        if (!deleted) {
+        const result = sandboxDeleteCampaign(ownerId, campaignId, { deleteLeads });
+        if (!result.deleted) {
           res.status(404).json({ error: 'Campaign not found.' });
           return;
         }
+        deletedLeadsCount = result.deletedLeadsCount;
+        detachedLeadsCount = result.detachedLeadsCount;
       }
       invalidateOwnerLeadsCache(ownerId);
-      res.json({ ok: true });
+      res.json({ ok: true, deletedLeadsCount, detachedLeadsCount });
     } catch (err) {
       sendError(res, err, 'Failed to delete campaign.');
     }
@@ -725,7 +759,31 @@ async function createServer() {
         req.authToken!,
         parsed.refresh
       );
-      const result = executeLeadsQuery(snapshot, parsed);
+
+      let result;
+      if (parsed.campaignId) {
+        const hasCachedCampaignMatches = snapshot.leads.some((lead) =>
+          matchesCampaignId(lead.campaign_id, parsed.campaignId!)
+        );
+        if (!hasCachedCampaignMatches && isDirectusConfigured()) {
+          // Fallback directly to Directus SQL filter[campaign_id][_eq] in case role field
+          // permissions omit campaign_id from the general list response or relation format differs.
+          const campaignSnapshot = await loadOwnerCampaignLeadsSnapshot(
+            ownerId,
+            req.authToken!,
+            parsed.campaignId,
+            parsed.refresh
+          );
+          result = executeLeadsQuery(campaignSnapshot, parsed, {
+            skipCampaignFilter: true,
+          });
+        } else {
+          result = executeLeadsQuery(snapshot, parsed);
+        }
+      } else {
+        result = executeLeadsQuery(snapshot, parsed);
+      }
+
       res.setHeader('Cache-Control', 'no-store');
       res.json(result);
     } catch (err) {
@@ -749,10 +807,7 @@ async function createServer() {
         return;
       }
 
-      const campaignId =
-        typeof req.body?.campaign_id === 'string' && isValidId(req.body.campaign_id)
-          ? req.body.campaign_id
-          : null;
+      const campaignId = normalizeValidId(req.body?.campaign_id);
 
       const ownerId = req.authUser!.id;
       const leadPayload = {
@@ -852,7 +907,7 @@ async function createServer() {
   app.post('/api/leads/bulk-update', requireAuth, async (req: AuthedRequest, res) => {
     if (!enforceRateLimit(res, `bulk:${req.authUser!.id}`, 30, 60_000)) return;
     try {
-      const leadIds = sanitizeLeadIds(req.body?.lead_ids, 200);
+      const leadIds = sanitizeLeadIds(req.body?.lead_ids, 500);
       if (leadIds.length === 0) {
         res.status(400).json({ error: 'Select at least one valid lead.' });
         return;
@@ -895,7 +950,7 @@ async function createServer() {
   app.post('/api/leads/bulk-delete', requireAuth, async (req: AuthedRequest, res) => {
     if (!enforceRateLimit(res, `bulk:${req.authUser!.id}`, 30, 60_000)) return;
     try {
-      const leadIds = sanitizeLeadIds(req.body?.lead_ids, 200);
+      const leadIds = sanitizeLeadIds(req.body?.lead_ids, 500);
       if (leadIds.length === 0) {
         res.status(400).json({ error: 'Select at least one valid lead.' });
         return;
@@ -932,11 +987,12 @@ async function createServer() {
     if (!enforceRateLimit(res, `export:${req.authUser!.id}`, 15, 60_000)) return;
     try {
       const ownerId = req.authUser!.id;
+      const rawExportCampaign = req.body?.campaign_id;
       const campaignId =
-        typeof req.body?.campaign_id === 'string' &&
-        req.body.campaign_id !== 'all' &&
-        isValidId(req.body.campaign_id)
-          ? req.body.campaign_id
+        rawExportCampaign !== undefined &&
+        rawExportCampaign !== null &&
+        rawExportCampaign !== 'all'
+          ? normalizeValidId(rawExportCampaign) ?? undefined
           : undefined;
 
       const usage = await getOwnerUsage(req);
@@ -952,10 +1008,20 @@ async function createServer() {
           ? (sanitizeSegmentFilters(req.body.filters) as SavedSegmentFilters)
           : null;
 
-      const snapshot = await loadOwnerLeadsSnapshot(ownerId, req.authToken!, false);
-      const scopedLeads = campaignId
-        ? snapshot.leads.filter((lead) => lead.campaign_id === campaignId)
-        : snapshot.leads;
+      let activeSnapshot = await loadOwnerLeadsSnapshot(ownerId, req.authToken!, false);
+      let scopedLeads = campaignId
+        ? activeSnapshot.leads.filter((lead) => matchesCampaignId(lead.campaign_id, campaignId))
+        : activeSnapshot.leads;
+
+      if (campaignId && scopedLeads.length === 0 && isDirectusConfigured()) {
+        activeSnapshot = await loadOwnerCampaignLeadsSnapshot(
+          ownerId,
+          req.authToken!,
+          campaignId,
+          false
+        );
+        scopedLeads = activeSnapshot.leads;
+      }
 
       let targetLeads = scopedLeads;
       if (requestedIds.length > 0) {
@@ -966,7 +1032,7 @@ async function createServer() {
       } else if (exportFilters) {
         targetLeads = filterAndSortLeads(
           scopedLeads,
-          snapshot.intelligenceById,
+          activeSnapshot.intelligenceById,
           exportFilters,
           exportFilters.sortBy || 'score_desc'
         );

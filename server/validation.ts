@@ -6,7 +6,7 @@ import type {
   WebsiteScrapeStatus,
 } from '../src/types.ts';
 
-const SAFE_ID_REGEX = /^[a-zA-Z0-9_-]{1,128}$/;
+const SAFE_ID_REGEX = /^[a-zA-Z0-9_.:-]{1,128}$/;
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
 export const ALLOWED_LEAD_STATUSES: LeadStatus[] = [
@@ -25,8 +25,23 @@ export const ALLOWED_WEBSITE_STATUSES: WebsiteScrapeStatus[] = [
   'failed',
 ];
 
+export function normalizeValidId(id: unknown): string | null {
+  if (typeof id === 'number') {
+    if (!Number.isSafeInteger(id) || id < 0) return null;
+    return String(id);
+  }
+  if (typeof id === 'string') {
+    const trimmed = id.trim();
+    if (!trimmed || trimmed.includes('..') || !SAFE_ID_REGEX.test(trimmed)) {
+      return null;
+    }
+    return trimmed;
+  }
+  return null;
+}
+
 export function isValidId(id: unknown): id is string {
-  return typeof id === 'string' && SAFE_ID_REGEX.test(id);
+  return typeof id === 'string' && normalizeValidId(id) !== null;
 }
 
 export function sanitizeString(value: unknown, maxLen = 500): string {
@@ -356,12 +371,13 @@ export function validateDirectusBaseUrl(rawUrl: string | undefined): string | nu
   }
 }
 
-export function sanitizeLeadIds(raw: unknown, maxCount = 200): string[] {
+export function sanitizeLeadIds(raw: unknown, maxCount = 500): string[] {
   if (!Array.isArray(raw)) return [];
   const seen = new Set<string>();
   for (const item of raw) {
-    if (isValidId(item)) {
-      seen.add(item);
+    const normalized = normalizeValidId(item);
+    if (normalized) {
+      seen.add(normalized);
       if (seen.size >= maxCount) break;
     }
   }
@@ -396,8 +412,13 @@ export function sanitizeSegmentFilters(raw: unknown): Record<string, unknown> {
   if (typeof obj.search === 'string' && obj.search.trim()) {
     out.search = sanitizeString(obj.search, 120);
   }
-  if (typeof obj.campaignId === 'string' && (obj.campaignId === 'all' || isValidId(obj.campaignId))) {
-    out.campaignId = obj.campaignId;
+  if (obj.campaignId === 'all') {
+    out.campaignId = 'all';
+  } else {
+    const validCampId = normalizeValidId(obj.campaignId);
+    if (validCampId) {
+      out.campaignId = validCampId;
+    }
   }
   if (
     typeof obj.status === 'string' &&

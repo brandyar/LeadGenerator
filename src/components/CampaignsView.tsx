@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { ArrowUpRight, Plus, Trash2, X } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { AlertTriangle, ArrowUpRight, FolderX, Plus, Trash2, X } from 'lucide-react';
 import type { ScrapeCampaign } from '../types';
 import { useI18n } from '../lib/i18n';
 
@@ -7,7 +7,7 @@ interface CampaignsViewProps {
   campaigns: ScrapeCampaign[];
   loading: boolean;
   onCreateCampaign: (payload: { name: string; keywords: string[] }) => Promise<void>;
-  onDeleteCampaign: (id: string) => Promise<void>;
+  onDeleteCampaign: (id: string, options: { deleteLeads: boolean }) => Promise<void>;
   onOpenCampaignLeads: (campaignId: string) => void;
 }
 
@@ -24,6 +24,22 @@ export function CampaignsView({
   const [keywordsInput, setKeywordsInput] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const [campaignToDelete, setCampaignToDelete] = useState<ScrapeCampaign | null>(null);
+  const [deleteWithLeads, setDeleteWithLeads] = useState(false);
+  const [deletingCampaign, setDeletingCampaign] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!campaignToDelete) return;
+    function handleKeyDown(e: KeyboardEvent) {
+      if (e.key === 'Escape' && !deletingCampaign) {
+        setCampaignToDelete(null);
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [campaignToDelete, deletingCampaign]);
 
   async function handleCreate(e: React.FormEvent) {
     e.preventDefault();
@@ -42,6 +58,28 @@ export function CampaignsView({
       setError(err instanceof Error ? err.message : t('campaigns.createFail'));
     } finally {
       setSaving(false);
+    }
+  }
+
+  function openDeleteConfirm(camp: ScrapeCampaign) {
+    setCampaignToDelete(camp);
+    setDeleteWithLeads(false);
+    setDeleteError(null);
+  }
+
+  async function handleConfirmDelete() {
+    if (!campaignToDelete || deletingCampaign) return;
+    setDeleteError(null);
+    setDeletingCampaign(true);
+    try {
+      await onDeleteCampaign(String(campaignToDelete.id), {
+        deleteLeads: deleteWithLeads,
+      });
+      setCampaignToDelete(null);
+    } catch (err) {
+      setDeleteError(err instanceof Error ? err.message : t('toast.campaignDeleteFail'));
+    } finally {
+      setDeletingCampaign(false);
     }
   }
 
@@ -122,7 +160,7 @@ export function CampaignsView({
                         <div className="inline-flex items-center gap-3">
                           <button
                             type="button"
-                            onClick={() => onOpenCampaignLeads(camp.id)}
+                            onClick={() => onOpenCampaignLeads(String(camp.id))}
                             className="text-blue-600 hover:text-blue-800 font-medium inline-flex items-center gap-1"
                           >
                             <span>{t('campaigns.viewLeads')}</span>
@@ -130,7 +168,7 @@ export function CampaignsView({
                           </button>
                           <button
                             type="button"
-                            onClick={() => onDeleteCampaign(camp.id)}
+                            onClick={() => openDeleteConfirm(camp)}
                             title={t('campaigns.deleteTitle')}
                             aria-label={t('campaigns.deleteTitle')}
                             className="p-1 text-slate-400 hover:text-red-600 rounded transition-colors"
@@ -148,6 +186,7 @@ export function CampaignsView({
         )}
       </div>
 
+      {/* Create Campaign Modal */}
       {showModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40">
           <div className="bg-white border border-slate-200 rounded-xl w-full max-w-md p-6">
@@ -213,6 +252,142 @@ export function CampaignsView({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Campaign Confirmation Modal */}
+      {campaignToDelete && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/45"
+          onClick={() => {
+            if (!deletingCampaign) setCampaignToDelete(null);
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="delete-campaign-dialog-title"
+            className="bg-white border border-slate-200 rounded-xl w-full max-w-md p-6 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3 pb-4 border-b border-slate-200">
+              <div className="min-w-0">
+                <h3
+                  id="delete-campaign-dialog-title"
+                  className="text-base font-bold text-slate-900"
+                >
+                  {t('campaigns.deleteModalTitle')}
+                </h3>
+                <p className="text-xs text-slate-500 mt-1">
+                  {t('campaigns.deleteModalDesc', { name: campaignToDelete.name })}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={deletingCampaign}
+                onClick={() => setCampaignToDelete(null)}
+                aria-label={t('leads.closeModal')}
+                className="p-1.5 text-slate-400 hover:text-slate-800 rounded-md disabled:opacity-50"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="mt-4 space-y-3">
+              {campaignToDelete.total_leads > 0 && (
+                <div className="text-[11px] font-medium text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
+                  {t('campaigns.deleteModalLeadsBadge', {
+                    count: campaignToDelete.total_leads.toLocaleString(),
+                  })}
+                </div>
+              )}
+
+              <label
+                className={`flex items-start gap-3 p-3.5 rounded-lg border cursor-pointer transition-colors ${
+                  !deleteWithLeads
+                    ? 'border-slate-900 bg-slate-50/80'
+                    : 'border-slate-200 hover:border-slate-300 bg-white'
+                }`}
+              >
+                <input
+                  type="radio"
+                  name="campaign-delete-mode"
+                  checked={!deleteWithLeads}
+                  disabled={deletingCampaign}
+                  onChange={() => setDeleteWithLeads(false)}
+                  className="mt-0.5 accent-slate-900"
+                />
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900">
+                    <FolderX className="w-3.5 h-3.5 text-slate-600 shrink-0" />
+                    <span>{t('campaigns.deleteOnlyTitle')}</span>
+                  </div>
+                  <p className="text-[11px] text-slate-500 mt-1 leading-relaxed">
+                    {t('campaigns.deleteOnlyDesc')}
+                  </p>
+                </div>
+              </label>
+
+              <label
+                className={`flex items-start gap-3 p-3.5 rounded-lg border cursor-pointer transition-colors ${
+                  deleteWithLeads
+                    ? 'border-red-600 bg-red-50/60'
+                    : 'border-slate-200 hover:border-red-200 bg-white'
+                }`}
+              >
+                <input
+                  type="radio"
+                  name="campaign-delete-mode"
+                  checked={deleteWithLeads}
+                  disabled={deletingCampaign}
+                  onChange={() => setDeleteWithLeads(true)}
+                  className="mt-0.5 accent-red-600"
+                />
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-red-700">
+                    <AlertTriangle className="w-3.5 h-3.5 text-red-600 shrink-0" />
+                    <span>{t('campaigns.deleteWithLeadsTitle')}</span>
+                  </div>
+                  <p className="text-[11px] text-red-700/80 mt-1 leading-relaxed">
+                    {t('campaigns.deleteWithLeadsDesc')}
+                  </p>
+                </div>
+              </label>
+
+              {deleteError && (
+                <div className="p-2.5 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700">
+                  {deleteError}
+                </div>
+              )}
+            </div>
+
+            <div className="mt-5 pt-4 border-t border-slate-100 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={deletingCampaign}
+                onClick={() => setCampaignToDelete(null)}
+                className="h-9 px-4 text-xs font-medium text-slate-600 border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-50"
+              >
+                {t('leads.cancel')}
+              </button>
+              <button
+                type="button"
+                disabled={deletingCampaign}
+                onClick={() => void handleConfirmDelete()}
+                className={`h-9 px-4 text-xs font-medium text-white rounded-lg disabled:opacity-60 transition-colors ${
+                  deleteWithLeads
+                    ? 'bg-red-600 hover:bg-red-700'
+                    : 'bg-slate-900 hover:bg-slate-800'
+                }`}
+              >
+                {deletingCampaign
+                  ? t('campaigns.deleting')
+                  : deleteWithLeads
+                    ? t('campaigns.confirmDeleteAllBtn')
+                    : t('campaigns.confirmDeleteOnlyBtn')}
+              </button>
+            </div>
           </div>
         </div>
       )}

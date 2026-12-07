@@ -530,7 +530,15 @@ export default function App() {
   );
 
   function handleSelectCampaignFilter(campaignId: string) {
-    handleLeadsQueryChange({ campaignId, page: 1 }, { includeSummary: true });
+    handleLeadsQueryChange(
+      {
+        campaignId: String(campaignId),
+        pageSize: leadsQueryRef.current.pageSize,
+        sortBy: leadsQueryRef.current.sortBy,
+        page: 1,
+      },
+      { replace: true, includeSummary: true }
+    );
   }
 
   async function handleUpdateLeadStatus(leadId: string, status: LeadStatus) {
@@ -754,17 +762,47 @@ export default function App() {
     notify(t('toast.campaignCreated'));
   }
 
-  async function handleDeleteCampaign(id: string) {
+  async function handleDeleteCampaign(
+    id: string,
+    options: { deleteLeads: boolean }
+  ) {
     try {
-      await deleteCampaign(id);
-      setCampaigns((prev) => prev.filter((c) => c.id !== id));
-      if (leadsQueryRef.current.campaignId === id) {
-        handleLeadsQueryChange({ campaignId: 'all', page: 1 }, { includeSummary: true });
+      const targetId = String(id);
+      const result = await deleteCampaign(targetId, options);
+      setCampaigns((prev) => prev.filter((c) => String(c.id) !== targetId));
+      if (options.deleteLeads) {
+        setSelectedLead((prev) =>
+          prev && String(prev.campaign_id ?? '') === targetId ? null : prev
+        );
       }
+
+      if (String(leadsQueryRef.current.campaignId ?? '') === targetId) {
+        handleLeadsQueryChange(
+          { campaignId: 'all', city: 'all', tag: 'all', page: 1 },
+          { includeSummary: true }
+        );
+      } else {
+        void fetchLeadsPage(leadsQueryRef.current, {
+          includeSummary: true,
+          silent: true,
+        });
+      }
+
       void refreshAccountUsage();
-      notify(t('toast.campaignDeleted'));
+
+      if (options.deleteLeads) {
+        const deletedCount = result.deletedLeadsCount ?? 0;
+        notify(
+          deletedCount > 0
+            ? t('toast.campaignDeletedWithLeads', { count: deletedCount })
+            : t('toast.campaignDeleted')
+        );
+      } else {
+        notify(t('toast.campaignDeletedKeepLeads'));
+      }
     } catch (err) {
       notify(err instanceof Error ? err.message : t('toast.campaignDeleteFail'));
+      throw err;
     }
   }
 

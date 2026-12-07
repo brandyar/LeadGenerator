@@ -141,8 +141,14 @@ export function createCampaign(payload: {
   return apiRequest('/api/campaigns', { method: 'POST', body: payload });
 }
 
-export function deleteCampaign(id: string): Promise<{ ok: boolean }> {
-  return apiRequest(`/api/campaigns/${encodeURIComponent(id)}`, { method: 'DELETE' });
+export function deleteCampaign(
+  id: string,
+  options?: { deleteLeads?: boolean }
+): Promise<{ ok: boolean; deletedLeadsCount?: number; detachedLeadsCount?: number }> {
+  const qs = options?.deleteLeads ? '?delete_leads=1' : '?delete_leads=0';
+  return apiRequest(`/api/campaigns/${encodeURIComponent(String(id))}${qs}`, {
+    method: 'DELETE',
+  });
 }
 
 export function fetchLeads(
@@ -153,8 +159,11 @@ export function fetchLeads(
   qs.set('page', String(params.page && params.page > 0 ? Math.floor(params.page) : 1));
   qs.set('page_size', String(params.pageSize && params.pageSize > 0 ? Math.floor(params.pageSize) : 50));
 
-  if (params.campaignId && params.campaignId !== 'all') {
-    qs.set('campaign_id', params.campaignId);
+  if (params.campaignId !== undefined && params.campaignId !== null) {
+    const normalizedCamp = String(params.campaignId).trim();
+    if (normalizedCamp && normalizedCamp !== 'all') {
+      qs.set('campaign_id', normalizedCamp);
+    }
   }
   if (params.search && params.search.trim()) {
     qs.set('search', params.search.trim());

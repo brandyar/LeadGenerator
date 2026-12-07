@@ -71,6 +71,8 @@ const MESSAGES = {
     'toast.leadAdded': 'Lead added.',
     'toast.campaignCreated': 'Campaign created.',
     'toast.campaignDeleted': 'Campaign deleted.',
+    'toast.campaignDeletedKeepLeads': 'Campaign deleted and its leads were kept.',
+    'toast.campaignDeletedWithLeads': 'Campaign and {count} lead(s) deleted.',
     'toast.campaignDeleteFail': 'Failed to delete campaign.',
     'toast.tokenGenerated': 'Extension sync token generated.',
     'toast.tokenRevoked': 'Sync token revoked.',
@@ -297,6 +299,18 @@ const MESSAGES = {
     'campaigns.creating': 'Creating...',
     'campaigns.createBtn': 'Create Campaign',
     'campaigns.createFail': 'Failed to create campaign.',
+    'campaigns.deleteModalTitle': 'Delete Campaign',
+    'campaigns.deleteModalDesc': 'Choose what should happen to the leads inside "{name}".',
+    'campaigns.deleteModalLeadsBadge': '{count} leads in this campaign',
+    'campaigns.deleteOnlyTitle': 'Delete campaign only (keep leads)',
+    'campaigns.deleteOnlyDesc':
+      'Removes this campaign list, while all its leads remain safely in your Leads workspace.',
+    'campaigns.deleteWithLeadsTitle': 'Delete campaign and all its leads',
+    'campaigns.deleteWithLeadsDesc':
+      'Permanently deletes this campaign along with every lead belonging to it. This cannot be undone.',
+    'campaigns.deleting': 'Deleting...',
+    'campaigns.confirmDeleteOnlyBtn': 'Delete Campaign Only',
+    'campaigns.confirmDeleteAllBtn': 'Delete Campaign & Leads',
 
     // Extension Sync View
     'ext.title': 'Install & Connect Chrome Extension',
@@ -429,6 +443,8 @@ const MESSAGES = {
     'toast.leadAdded': 'لید جدید اضافه شد.',
     'toast.campaignCreated': 'کمپین جدید ساخته شد.',
     'toast.campaignDeleted': 'کمپین حذف شد.',
+    'toast.campaignDeletedKeepLeads': 'کمپین حذف شد و لیدهای آن حفظ گردیدند.',
+    'toast.campaignDeletedWithLeads': 'کمپین و {count} لید آن حذف شدند.',
     'toast.campaignDeleteFail': 'حذف کمپین ناموفق بود.',
     'toast.tokenGenerated': 'توکن همگام‌سازی افزونه ساخته شد.',
     'toast.tokenRevoked': 'توکن همگام‌سازی لغو شد.',
@@ -654,6 +670,18 @@ const MESSAGES = {
     'campaigns.creating': 'در حال ساخت...',
     'campaigns.createBtn': 'ایجاد کمپین',
     'campaigns.createFail': 'ایجاد کمپین با خطا مواجه شد.',
+    'campaigns.deleteModalTitle': 'حذف کمپین',
+    'campaigns.deleteModalDesc': 'مشخص کنید با لیدهای داخل کمپین «{name}» چه کاری انجام شود.',
+    'campaigns.deleteModalLeadsBadge': '{count} لید در این کمپین',
+    'campaigns.deleteOnlyTitle': 'فقط حذف کمپین (نگهداری لیدها)',
+    'campaigns.deleteOnlyDesc':
+      'تنها عنوان کمپین حذف می‌شود و تمام لیدهای آن در بخش لیدها باقی می‌مانند.',
+    'campaigns.deleteWithLeadsTitle': 'حذف کمپین به همراه تمام لیدهای آن',
+    'campaigns.deleteWithLeadsDesc':
+      'کمپین و تمام لیدهای متعلق به آن برای همیشه حذف می‌شوند. این عملیات قابل بازگشت نیست.',
+    'campaigns.deleting': 'در حال حذف...',
+    'campaigns.confirmDeleteOnlyBtn': 'حذف فقط کمپین',
+    'campaigns.confirmDeleteAllBtn': 'حذف کمپین و لیدها',
 
     // Extension Sync View
     'ext.title': 'نصب و اتصال افزونه کروم',

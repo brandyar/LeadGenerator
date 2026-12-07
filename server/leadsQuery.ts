@@ -16,7 +16,7 @@ import {
   type LeadIntelligence,
   matchesSegmentFilters,
 } from '../src/lib/leadIntelligence.ts';
-import { ALLOWED_LEAD_STATUSES, isValidId, sanitizeString } from './validation.ts';
+import { ALLOWED_LEAD_STATUSES, normalizeValidId, sanitizeString } from './validation.ts';
 
 export const DEFAULT_LEADS_PAGE_SIZE = 50;
 export const MIN_LEADS_PAGE_SIZE = 10;
@@ -90,15 +90,10 @@ export function parseLeadsQueryParams(
     MAX_LEADS_PAGE_SIZE
   );
 
-  const rawCampaign =
-    typeof query.campaign_id === 'string'
-      ? query.campaign_id
-      : typeof query.campaignId === 'string'
-        ? query.campaignId
-        : 'all';
+  const rawCampaign = query.campaign_id ?? query.campaignId;
   const campaignId =
-    rawCampaign && rawCampaign !== 'all' && isValidId(rawCampaign)
-      ? rawCampaign
+    rawCampaign !== undefined && rawCampaign !== null && rawCampaign !== 'all'
+      ? normalizeValidId(rawCampaign) ?? undefined
       : undefined;
 
   const search = sanitizeString(query.search, 120);
@@ -179,10 +174,13 @@ export interface CachedOwnerLeads {
 
 const CACHE_TTL_MS = 60_000;
 const MAX_CACHED_OWNERS = 40;
+const MAX_CACHED_CAMPAIGN_BUCKETS = 80;
 const MAX_CACHED_LEADS_PER_OWNER = 50_000;
 
 const ownerLeadsCache = new Map<string, CachedOwnerLeads>();
 const inFlightLoads = new Map<string, Promise<CachedOwnerLeads>>();
+const ownerCampaignLeadsCache = new Map<string, CachedOwnerLeads>();
+const inFlightCampaignLoads = new Map<string, Promise<CachedOwnerLeads>>();
 
 function buildCachedSnapshot(leads: LeadRecord[]): CachedOwnerLeads {
   const capped =
@@ -249,11 +247,73 @@ export async function getCachedOwnerLeads(
   return loadPromise;
 }
 
+function clearOwnerCampaignCaches(ownerId: string) {
+  const prefix = `${ownerId}::`;
+  for (const key of Array.from(ownerCampaignLeadsCache.keys())) {
+    if (key.startsWith(prefix)) {
+      ownerCampaignLeadsCache.delete(key);
+    }
+  }
+}
+
+function storeOwnerCampaignCache(cacheKey: string, snapshot: CachedOwnerLeads) {
+  if (ownerCampaignLeadsCache.has(cacheKey)) {
+    ownerCampaignLeadsCache.delete(cacheKey);
+  }
+  ownerCampaignLeadsCache.set(cacheKey, snapshot);
+  while (ownerCampaignLeadsCache.size > MAX_CACHED_CAMPAIGN_BUCKETS) {
+    const oldestKey = ownerCampaignLeadsCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    ownerCampaignLeadsCache.delete(oldestKey);
+  }
+}
+
+export async function getCachedOwnerCampaignLeads(
+  ownerId: string,
+  campaignId: string,
+  loader: () => Promise<LeadRecord[]>,
+  options: { forceRefresh?: boolean } = {}
+): Promise<CachedOwnerLeads> {
+  const cacheKey = `${ownerId}::${campaignId.toLowerCase()}`;
+  const now = Date.now();
+
+  if (!options.forceRefresh) {
+    const existing = ownerCampaignLeadsCache.get(cacheKey);
+    if (existing && now - existing.cachedAt < CACHE_TTL_MS) {
+      ownerCampaignLeadsCache.delete(cacheKey);
+      ownerCampaignLeadsCache.set(cacheKey, existing);
+      return existing;
+    }
+
+    const pending = inFlightCampaignLoads.get(cacheKey);
+    if (pending) {
+      return pending;
+    }
+  }
+
+  const loadPromise = loader()
+    .then((rows) => {
+      const snapshot = buildCachedSnapshot(rows);
+      storeOwnerCampaignCache(cacheKey, snapshot);
+      return snapshot;
+    })
+    .finally(() => {
+      if (inFlightCampaignLoads.get(cacheKey) === loadPromise) {
+        inFlightCampaignLoads.delete(cacheKey);
+      }
+    });
+
+  inFlightCampaignLoads.set(cacheKey, loadPromise);
+  return loadPromise;
+}
+
 export function invalidateOwnerLeadsCache(ownerId: string) {
   ownerLeadsCache.delete(ownerId);
+  clearOwnerCampaignCaches(ownerId);
 }
 
 export function upsertLeadsInOwnerCache(ownerId: string, updatedRows: LeadRecord[]) {
+  clearOwnerCampaignCaches(ownerId);
   if (updatedRows.length === 0) return;
   const existing = ownerLeadsCache.get(ownerId);
   if (!existing) return;
@@ -287,6 +347,7 @@ export function upsertLeadsInOwnerCache(ownerId: string, updatedRows: LeadRecord
 }
 
 export function removeLeadsFromOwnerCache(ownerId: string, leadIds: string[]) {
+  clearOwnerCampaignCaches(ownerId);
   if (leadIds.length === 0) return;
   const existing = ownerLeadsCache.get(ownerId);
   if (!existing) return;
@@ -397,13 +458,45 @@ export function filterAndSortLeads(
   return sorted;
 }
 
+export function extractComparableId(value: unknown): string | null {
+  if (value === null || value === undefined || value === '') return null;
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    return trimmed || null;
+  }
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return String(value);
+  }
+  if (Array.isArray(value)) {
+    return value.length > 0 ? extractComparableId(value[0]) : null;
+  }
+  if (typeof value === 'object') {
+    const obj = value as Record<string, unknown>;
+    for (const key of ['id', 'key', 'value', 'uuid', 'campaign_id']) {
+      if (key in obj && obj[key] !== undefined && obj[key] !== null) {
+        const extracted = extractComparableId(obj[key]);
+        if (extracted) return extracted;
+      }
+    }
+  }
+  return null;
+}
+
+export function matchesCampaignId(leadCampaignId: unknown, targetCampaignId: string): boolean {
+  const actual = extractComparableId(leadCampaignId);
+  if (!actual) return false;
+  return actual.toLowerCase() === targetCampaignId.trim().toLowerCase();
+}
+
 export function executeLeadsQuery(
   snapshot: CachedOwnerLeads,
-  params: NormalizedLeadsQuery
+  params: NormalizedLeadsQuery,
+  options: { skipCampaignFilter?: boolean } = {}
 ): PaginatedLeadsResponse {
-  const scopedLeads = params.campaignId
-    ? snapshot.leads.filter((lead) => lead.campaign_id === params.campaignId)
-    : snapshot.leads;
+  const scopedLeads =
+    params.campaignId && !options.skipCampaignFilter
+      ? snapshot.leads.filter((lead) => matchesCampaignId(lead.campaign_id, params.campaignId!))
+      : snapshot.leads;
 
   const filters: SavedSegmentFilters = {
     search: params.search || undefined,

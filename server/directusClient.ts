@@ -24,7 +24,7 @@ import {
   getMonthWindow,
   normalizePlanTier,
 } from './plans.ts';
-import { isValidId, validateDirectusBaseUrl } from './validation.ts';
+import { isValidId, normalizeValidId, validateDirectusBaseUrl } from './validation.ts';
 
 function toSafeString(val: unknown, fallback = ''): string {
   if (typeof val === 'string') return val;
@@ -590,6 +590,41 @@ function getServiceAuth(userToken: string) {
   return adminToken ? { useAdmin: true as const } : { token: userToken };
 }
 
+function normalizeRelationId(value: unknown): string | null {
+  if (value === null || value === undefined || value === '') return null;
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    return trimmed || null;
+  }
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return String(value);
+  }
+  if (Array.isArray(value)) {
+    return value.length > 0 ? normalizeRelationId(value[0]) : null;
+  }
+  if (typeof value === 'object') {
+    const obj = value as Record<string, unknown>;
+    for (const key of ['id', 'key', 'value', 'uuid', 'campaign_id']) {
+      if (key in obj && obj[key] !== undefined && obj[key] !== null) {
+        const extracted = normalizeRelationId(obj[key]);
+        if (extracted) return extracted;
+      }
+    }
+  }
+  return null;
+}
+
+function normalizeCampaignRecord(row: ScrapeCampaign): ScrapeCampaign {
+  const normalizedId = normalizeRelationId(row.id) ?? String(row.id ?? '');
+  const normalizedOwnerId = normalizeRelationId(row.owner_id) ?? row.owner_id;
+  return {
+    ...row,
+    id: normalizedId,
+    owner_id: normalizedOwnerId,
+    keywords: Array.isArray(row.keywords) ? row.keywords : [],
+  };
+}
+
 export async function directusListCampaigns(
   ownerId: string,
   userToken: string
@@ -620,10 +655,7 @@ export async function directusListCampaigns(
   if (!Array.isArray(rows)) return [];
   return rows
     .filter((row): row is ScrapeCampaign => Boolean(row && typeof row === 'object'))
-    .map((row) => ({
-      ...row,
-      keywords: Array.isArray(row.keywords) ? row.keywords : [],
-    }));
+    .map(normalizeCampaignRecord);
 }
 
 export async function directusCreateCampaign(
@@ -635,7 +667,7 @@ export async function directusCreateCampaign(
     source?: 'chrome_extension' | 'manual' | 'csv_import';
   }
 ): Promise<ScrapeCampaign> {
-  return directusRequest<ScrapeCampaign>('/items/scrape_campaigns', {
+  const created = await directusRequest<ScrapeCampaign>('/items/scrape_campaigns', {
     method: 'POST',
     ...getServiceAuth(userToken),
     body: {
@@ -648,14 +680,99 @@ export async function directusCreateCampaign(
       status: 'active',
     },
   });
+  return normalizeCampaignRecord(created);
+}
+
+async function directusListCampaignLeadIds(
+  ownerId: string,
+  campaignId: string,
+  auth: { useAdmin: true } | { token: string }
+): Promise<string[]> {
+  const PAGE_SIZE = 500;
+  const MAX_IDS = 50_000;
+  const ids: string[] = [];
+  const seen = new Set<string>();
+  let offset = 0;
+  let filterMode: 'direct' | 'nested' = 'direct';
+  let effectiveBatchSize: number | null = null;
+
+  const fetchBatch = async (
+    batchOffset: number,
+    mode: 'direct' | 'nested'
+  ): Promise<Array<{ id?: unknown }>> => {
+    const query = new URLSearchParams({
+      'filter[owner_id][_eq]': ownerId,
+      fields: 'id',
+      limit: String(PAGE_SIZE),
+      offset: String(batchOffset),
+    });
+    if (mode === 'nested') {
+      query.set('filter[campaign_id][id][_eq]', campaignId);
+    } else {
+      query.set('filter[campaign_id][_eq]', campaignId);
+    }
+    const rows = await directusRequest<Array<{ id?: unknown }>>(
+      `/items/leads?${query.toString()}`,
+      { ...auth }
+    );
+    return Array.isArray(rows) ? rows : [];
+  };
+
+  while (ids.length < MAX_IDS) {
+    let rows: Array<{ id?: unknown }>;
+    try {
+      rows = await fetchBatch(offset, filterMode);
+      if (offset === 0 && filterMode === 'direct' && rows.length === 0) {
+        try {
+          const nestedRows = await fetchBatch(0, 'nested');
+          if (nestedRows.length > 0) {
+            filterMode = 'nested';
+            rows = nestedRows;
+          }
+        } catch {
+          // Nested filter unsupported; keep empty result
+        }
+      }
+    } catch (err) {
+      const status = (err as { status?: number })?.status;
+      if ((status === 400 || status === 403) && filterMode === 'direct') {
+        filterMode = 'nested';
+        rows = await fetchBatch(offset, 'nested');
+      } else {
+        throw err;
+      }
+    }
+
+    if (rows.length === 0) break;
+    if (effectiveBatchSize === null) {
+      effectiveBatchSize = rows.length;
+    }
+
+    let addedThisBatch = 0;
+    for (const row of rows) {
+      const normalized = normalizeRelationId(row?.id);
+      if (normalized && isValidId(normalized) && !seen.has(normalized)) {
+        seen.add(normalized);
+        ids.push(normalized);
+        addedThisBatch += 1;
+      }
+    }
+    if (addedThisBatch === 0) break;
+    offset += rows.length;
+    if (rows.length < effectiveBatchSize) break;
+  }
+
+  return ids;
 }
 
 export async function directusDeleteCampaign(
   ownerId: string,
   userToken: string,
-  campaignId: string
-): Promise<void> {
+  campaignId: string,
+  options?: { deleteLeads?: boolean }
+): Promise<{ deletedLeadsCount: number; detachedLeadsCount: number }> {
   if (!isValidId(campaignId)) throw new Error('Invalid campaign ID.');
+  const auth = getServiceAuth(userToken);
   const query = new URLSearchParams({
     'filter[id][_eq]': campaignId,
     'filter[owner_id][_eq]': ownerId,
@@ -663,22 +780,102 @@ export async function directusDeleteCampaign(
   });
   const rows = await directusRequest<ScrapeCampaign[]>(
     `/items/scrape_campaigns?${query.toString()}`,
-    { ...getServiceAuth(userToken) }
+    { ...auth }
   );
   if (!rows.length) {
     const err = new Error('Campaign not found.') as Error & { status?: number };
     err.status = 404;
     throw err;
   }
+
+  const campaignLeadIds = await directusListCampaignLeadIds(ownerId, campaignId, auth);
+  let deletedLeadsCount = 0;
+  let detachedLeadsCount = 0;
+
+  if (campaignLeadIds.length > 0) {
+    const BATCH_SIZE = 100;
+    const FALLBACK_CONCURRENCY = 5;
+
+    if (options?.deleteLeads) {
+      for (let i = 0; i < campaignLeadIds.length; i += BATCH_SIZE) {
+        const batch = campaignLeadIds.slice(i, i + BATCH_SIZE);
+        try {
+          await directusRequest('/items/leads', {
+            method: 'DELETE',
+            ...auth,
+            body: batch,
+          });
+          deletedLeadsCount += batch.length;
+        } catch (err) {
+          const status = (err as { status?: number })?.status;
+          if (status !== 400 && status !== 403 && status !== 405) throw err;
+          for (let j = 0; j < batch.length; j += FALLBACK_CONCURRENCY) {
+            const slice = batch.slice(j, j + FALLBACK_CONCURRENCY);
+            await Promise.all(
+              slice.map((leadId) =>
+                directusRequest(`/items/leads/${encodeURIComponent(leadId)}`, {
+                  method: 'DELETE',
+                  ...auth,
+                })
+              )
+            );
+            deletedLeadsCount += slice.length;
+          }
+        }
+      }
+    } else {
+      // Detach leads from the campaign before deleting it so leads are preserved safely
+      // even if the database foreign key is configured with RESTRICT or CASCADE.
+      for (let i = 0; i < campaignLeadIds.length; i += BATCH_SIZE) {
+        const batch = campaignLeadIds.slice(i, i + BATCH_SIZE);
+        try {
+          await directusRequest('/items/leads', {
+            method: 'PATCH',
+            ...auth,
+            body: {
+              keys: batch,
+              data: { campaign_id: null },
+            },
+          });
+          detachedLeadsCount += batch.length;
+        } catch (err) {
+          const status = (err as { status?: number })?.status;
+          if (status !== 400 && status !== 403 && status !== 405) throw err;
+          for (let j = 0; j < batch.length; j += FALLBACK_CONCURRENCY) {
+            const slice = batch.slice(j, j + FALLBACK_CONCURRENCY);
+            await Promise.all(
+              slice.map((leadId) =>
+                directusRequest(`/items/leads/${encodeURIComponent(leadId)}`, {
+                  method: 'PATCH',
+                  ...auth,
+                  body: { campaign_id: null },
+                })
+              )
+            );
+            detachedLeadsCount += slice.length;
+          }
+        }
+      }
+    }
+  }
+
   await directusRequest(`/items/scrape_campaigns/${encodeURIComponent(campaignId)}`, {
     method: 'DELETE',
-    ...getServiceAuth(userToken),
+    ...auth,
   });
+
+  return { deletedLeadsCount, detachedLeadsCount };
 }
 
 function normalizeLeadRecord(item: LeadRecord): LeadRecord {
+  const normalizedId = normalizeRelationId(item.id) ?? String(item.id ?? '');
+  const normalizedOwnerId = normalizeRelationId(item.owner_id) ?? item.owner_id;
+  const normalizedCampaignId = normalizeRelationId(item.campaign_id);
   return {
     ...item,
+    id: normalizedId,
+    owner_id: normalizedOwnerId,
+    campaign_id: normalizedCampaignId,
     contact_page_url: typeof item.contact_page_url === 'string' ? item.contact_page_url : '',
     has_contact_form: Boolean(item.has_contact_form),
     emails: Array.isArray(item.emails) ? item.emails : [],
@@ -736,12 +933,18 @@ export async function directusListLeads(
 
   let useSort = true;
   let useMeta = true;
+  let campaignFilterMode: 'direct' | 'nested' = 'direct';
+  const normalizedCampaignFilter = campaignId ? normalizeValidId(campaignId) : null;
 
   const fetchChunk = async (
     offset: number,
     includeMeta: boolean
   ): Promise<{ items: LeadRecord[]; filterCount: number | null }> => {
-    const buildQuery = (withSort: boolean, withMeta: boolean) => {
+    const buildQuery = (
+      withSort: boolean,
+      withMeta: boolean,
+      campMode: 'direct' | 'nested'
+    ) => {
       const query = new URLSearchParams({
         'filter[owner_id][_eq]': ownerId,
         limit: String(PAGE_SIZE),
@@ -753,28 +956,64 @@ export async function directusListLeads(
       if (withMeta) {
         query.set('meta', 'filter_count');
       }
-      if (campaignId && isValidId(campaignId)) {
-        query.set('filter[campaign_id][_eq]', campaignId);
+      if (normalizedCampaignFilter) {
+        if (campMode === 'nested') {
+          query.set('filter[campaign_id][id][_eq]', normalizedCampaignFilter);
+        } else {
+          query.set('filter[campaign_id][_eq]', normalizedCampaignFilter);
+        }
       }
       return query;
     };
 
-    const run = async (withSort: boolean, withMeta: boolean) => {
+    const run = async (
+      withSort: boolean,
+      withMeta: boolean,
+      campMode: 'direct' | 'nested'
+    ) => {
       const res = await directusRequestWithMeta<LeadRecord[]>(
-        `/items/leads?${buildQuery(withSort, withMeta).toString()}`,
+        `/items/leads?${buildQuery(withSort, withMeta, campMode).toString()}`,
         { ...auth }
       );
       const items = Array.isArray(res.data) ? res.data : [];
-      const rawCount = res.meta?.filter_count;
-      const filterCount =
-        typeof rawCount === 'number' && Number.isFinite(rawCount) && rawCount >= 0
+      const rawCount = res.meta?.filter_count as unknown;
+      const parsedCount =
+        typeof rawCount === 'number'
           ? rawCount
-          : null;
+          : typeof rawCount === 'string' && rawCount.trim() !== ''
+            ? Number(rawCount)
+            : NaN;
+      const filterCount =
+        Number.isFinite(parsedCount) && parsedCount >= 0 ? parsedCount : null;
       return { items, filterCount };
     };
 
+    const runWithNestedFallback = async (
+      withSort: boolean,
+      withMeta: boolean
+    ): Promise<{ items: LeadRecord[]; filterCount: number | null }> => {
+      const result = await run(withSort, withMeta, campaignFilterMode);
+      if (
+        offset === 0 &&
+        normalizedCampaignFilter &&
+        campaignFilterMode === 'direct' &&
+        result.items.length === 0
+      ) {
+        try {
+          const nestedRes = await run(withSort, withMeta, 'nested');
+          if (nestedRes.items.length > 0) {
+            campaignFilterMode = 'nested';
+            return nestedRes;
+          }
+        } catch {
+          // Directus rejected nested relational filter; keep original empty result
+        }
+      }
+      return result;
+    };
+
     try {
-      return await run(useSort, includeMeta && useMeta);
+      return await runWithNestedFallback(useSort, includeMeta && useMeta);
     } catch (err) {
       const status = (err as { status?: number })?.status;
       if (status !== 400 && status !== 403) throw err;
@@ -783,7 +1022,7 @@ export async function directusListLeads(
       if (includeMeta && useMeta) {
         useMeta = false;
         try {
-          return await run(useSort, false);
+          return await runWithNestedFallback(useSort, false);
         } catch (err2) {
           const status2 = (err2 as { status?: number })?.status;
           if (status2 !== 400 && status2 !== 403) throw err2;
@@ -793,8 +1032,20 @@ export async function directusListLeads(
       // Retry without sort if date_created sort is restricted
       if (useSort) {
         useSort = false;
-        return await run(false, false);
+        try {
+          return await runWithNestedFallback(false, false);
+        } catch (err3) {
+          const status3 = (err3 as { status?: number })?.status;
+          if (status3 !== 400 && status3 !== 403) throw err3;
+        }
       }
+
+      // Retry relational nested campaign filter if direct filter returned 400/403
+      if (normalizedCampaignFilter && campaignFilterMode === 'direct') {
+        campaignFilterMode = 'nested';
+        return await run(false, false, 'nested');
+      }
+
       throw err;
     }
   };
@@ -807,9 +1058,10 @@ export async function directusListLeads(
   const appendItems = (rows: LeadRecord[]) => {
     for (const item of rows) {
       if (!item || typeof item !== 'object') continue;
-      if (item.id && seenIds.has(item.id)) continue;
-      if (item.id) seenIds.add(item.id);
-      allItems.push(normalizeLeadRecord(item));
+      const normalized = normalizeLeadRecord(item);
+      if (normalized.id && seenIds.has(normalized.id)) continue;
+      if (normalized.id) seenIds.add(normalized.id);
+      allItems.push(normalized);
     }
   };
 
@@ -847,13 +1099,9 @@ export async function directusListLeads(
   }
 
   // Fallback when Directus does not return meta.filter_count:
-  // page sequentially using the actual returned batch size (handles custom QUERY_LIMIT_MAX caps).
+  // page sequentially using the actual returned batch size (handles any custom QUERY_LIMIT_MAX cap).
   let offset = effectiveBatchSize;
   while (allItems.length < MAX_TOTAL_ROWS) {
-    if (effectiveBatchSize < PAGE_SIZE && effectiveBatchSize < 100) {
-      // Clearly reached the end on the first page (not a standard Directus 100/500 cap)
-      break;
-    }
     const next = await fetchChunk(offset, false);
     if (next.items.length === 0) break;
     const prevCount = allItems.length;
@@ -946,7 +1194,13 @@ export async function directusBulkUpdateLeads(
   leadIds: string[],
   patch: { lead_status?: LeadStatus; add_tag?: string; remove_tag?: string }
 ): Promise<LeadRecord[]> {
-  const validIds = leadIds.filter((id) => isValidId(id));
+  const validIds = Array.from(
+    new Set(
+      leadIds
+        .map((id) => normalizeValidId(id))
+        .filter((id): id is string => id !== null)
+    )
+  );
   if (validIds.length === 0) return [];
 
   const auth = getServiceAuth(userToken);
@@ -961,39 +1215,96 @@ export async function directusBulkUpdateLeads(
     const rows = await directusRequest<LeadRecord[]>(`/items/leads?${query.toString()}`, {
       ...auth,
     });
-    if (Array.isArray(rows)) ownedLeads.push(...rows);
+    if (Array.isArray(rows)) {
+      for (const row of rows) {
+        if (row && typeof row === 'object') {
+          ownedLeads.push(normalizeLeadRecord(row));
+        }
+      }
+    }
   }
 
-  const updated: LeadRecord[] = [];
-  for (const lead of ownedLeads) {
-    const body: { lead_status?: LeadStatus; tags?: string[] } = {};
-    if (patch.lead_status) {
-      body.lead_status = patch.lead_status;
-    }
-    if (patch.add_tag || patch.remove_tag) {
-      let nextTags = Array.isArray(lead.tags) ? [...lead.tags] : [];
-      if (patch.add_tag) {
-        const exists = nextTags.some(
-          (t) => t.toLowerCase() === patch.add_tag!.toLowerCase()
-        );
-        if (!exists) nextTags.push(patch.add_tag);
-      }
-      if (patch.remove_tag) {
-        const rm = patch.remove_tag.toLowerCase();
-        nextTags = nextTags.filter((t) => t.toLowerCase() !== rm);
-      }
-      body.tags = nextTags.slice(0, 15);
-    }
+  if (ownedLeads.length === 0) return [];
 
-    const saved = await directusRequest<LeadRecord>(
-      `/items/leads/${encodeURIComponent(lead.id)}`,
-      {
-        method: 'PATCH',
-        ...auth,
-        body,
+  // Fast path: status-only bulk update can use Directus batch PATCH in chunks of 100
+  if (patch.lead_status && !patch.add_tag && !patch.remove_tag) {
+    const updated: LeadRecord[] = [];
+    const ownedIds = ownedLeads.map((l) => l.id).filter(Boolean);
+    for (let i = 0; i < ownedIds.length; i += 100) {
+      const batch = ownedIds.slice(i, i + 100);
+      try {
+        const res = await directusRequest<LeadRecord[]>('/items/leads', {
+          method: 'PATCH',
+          ...auth,
+          body: {
+            keys: batch,
+            data: { lead_status: patch.lead_status },
+          },
+        });
+        if (Array.isArray(res) && res.length > 0) {
+          updated.push(...res.map(normalizeLeadRecord));
+          continue;
+        }
+      } catch (err) {
+        const status = (err as { status?: number })?.status;
+        if (status !== 400 && status !== 403 && status !== 405) throw err;
       }
+
+      // Fallback to bounded parallel individual PATCH calls
+      for (let j = 0; j < batch.length; j += 5) {
+        const slice = batch.slice(j, j + 5);
+        const savedSlice = await Promise.all(
+          slice.map((id) =>
+            directusRequest<LeadRecord>(`/items/leads/${encodeURIComponent(id)}`, {
+              method: 'PATCH',
+              ...auth,
+              body: { lead_status: patch.lead_status },
+            })
+          )
+        );
+        updated.push(...savedSlice.map(normalizeLeadRecord));
+      }
+    }
+    return updated;
+  }
+
+  // Per-lead tag merge/removal in bounded parallel waves of 5
+  const updated: LeadRecord[] = [];
+  for (let i = 0; i < ownedLeads.length; i += 5) {
+    const wave = ownedLeads.slice(i, i + 5);
+    const savedWave = await Promise.all(
+      wave.map(async (lead) => {
+        const body: { lead_status?: LeadStatus; tags?: string[] } = {};
+        if (patch.lead_status) {
+          body.lead_status = patch.lead_status;
+        }
+        if (patch.add_tag || patch.remove_tag) {
+          let nextTags = Array.isArray(lead.tags) ? [...lead.tags] : [];
+          if (patch.add_tag) {
+            const exists = nextTags.some(
+              (t) => t.toLowerCase() === patch.add_tag!.toLowerCase()
+            );
+            if (!exists) nextTags.push(patch.add_tag);
+          }
+          if (patch.remove_tag) {
+            const rm = patch.remove_tag.toLowerCase();
+            nextTags = nextTags.filter((t) => t.toLowerCase() !== rm);
+          }
+          body.tags = nextTags.slice(0, 15);
+        }
+
+        const saved = await directusRequest<LeadRecord>(
+          `/items/leads/${encodeURIComponent(lead.id)}`,
+          {
+            method: 'PATCH',
+            ...auth,
+            body,
+          }
+        );
+        return normalizeLeadRecord(saved);
+      })
     );
-    updated.push(normalizeLeadRecord(saved));
+    updated.push(...savedWave);
   }
 
   return updated;
@@ -1004,11 +1315,18 @@ export async function directusBulkDeleteLeads(
   userToken: string,
   leadIds: string[]
 ): Promise<number> {
-  const validIds = leadIds.filter((id) => isValidId(id));
+  const validIds = Array.from(
+    new Set(
+      leadIds
+        .map((id) => normalizeValidId(id))
+        .filter((id): id is string => id !== null)
+    )
+  );
   if (validIds.length === 0) return 0;
 
   const auth = getServiceAuth(userToken);
   const ownedIds: string[] = [];
+  const seenOwned = new Set<string>();
   for (let i = 0; i < validIds.length; i += 50) {
     const batch = validIds.slice(i, i + 50);
     const query = new URLSearchParams({
@@ -1017,24 +1335,49 @@ export async function directusBulkDeleteLeads(
       fields: 'id',
       limit: String(batch.length),
     });
-    const rows = await directusRequest<Array<{ id: string }>>(
+    const rows = await directusRequest<Array<{ id?: unknown }>>(
       `/items/leads?${query.toString()}`,
       { ...auth }
     );
     if (Array.isArray(rows)) {
       for (const r of rows) {
-        if (r?.id) ownedIds.push(r.id);
+        const normalized = normalizeRelationId(r?.id);
+        if (normalized && !seenOwned.has(normalized)) {
+          seenOwned.add(normalized);
+          ownedIds.push(normalized);
+        }
       }
     }
   }
 
+  if (ownedIds.length === 0) return 0;
+
   let removed = 0;
-  for (const id of ownedIds) {
-    await directusRequest(`/items/leads/${encodeURIComponent(id)}`, {
-      method: 'DELETE',
-      ...auth,
-    });
-    removed += 1;
+  for (let i = 0; i < ownedIds.length; i += 100) {
+    const batch = ownedIds.slice(i, i + 100);
+    try {
+      await directusRequest('/items/leads', {
+        method: 'DELETE',
+        ...auth,
+        body: batch,
+      });
+      removed += batch.length;
+    } catch (err) {
+      const status = (err as { status?: number })?.status;
+      if (status !== 400 && status !== 403 && status !== 405) throw err;
+      for (let j = 0; j < batch.length; j += 5) {
+        const slice = batch.slice(j, j + 5);
+        await Promise.all(
+          slice.map((id) =>
+            directusRequest(`/items/leads/${encodeURIComponent(id)}`, {
+              method: 'DELETE',
+              ...auth,
+            })
+          )
+        );
+        removed += slice.length;
+      }
+    }
   }
   return removed;
 }

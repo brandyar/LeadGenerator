@@ -452,16 +452,36 @@ export function sandboxCreateCampaign(
   return record;
 }
 
-export function sandboxDeleteCampaign(ownerId: string, campaignId: string): boolean {
+export function sandboxDeleteCampaign(
+  ownerId: string,
+  campaignId: string,
+  options?: { deleteLeads?: boolean }
+): { deleted: boolean; deletedLeadsCount: number; detachedLeadsCount: number } {
   const idx = campaigns.findIndex((c) => c.id === campaignId && c.owner_id === ownerId);
-  if (idx === -1) return false;
+  if (idx === -1) {
+    return { deleted: false, deletedLeadsCount: 0, detachedLeadsCount: 0 };
+  }
   campaigns.splice(idx, 1);
+
+  if (options?.deleteLeads) {
+    let deletedLeadsCount = 0;
+    for (let i = leads.length - 1; i >= 0; i--) {
+      if (leads[i].owner_id === ownerId && leads[i].campaign_id === campaignId) {
+        leads.splice(i, 1);
+        deletedLeadsCount += 1;
+      }
+    }
+    return { deleted: true, deletedLeadsCount, detachedLeadsCount: 0 };
+  }
+
+  let detachedLeadsCount = 0;
   for (const lead of leads) {
     if (lead.owner_id === ownerId && lead.campaign_id === campaignId) {
       lead.campaign_id = null;
+      detachedLeadsCount += 1;
     }
   }
-  return true;
+  return { deleted: true, deletedLeadsCount: 0, detachedLeadsCount };
 }
 
 export function sandboxListLeads(ownerId: string, campaignId?: string): LeadRecord[] {

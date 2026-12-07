@@ -234,7 +234,10 @@ export function LeadsView({
   const intelligenceById = useMemo(() => {
     const map = new Map<string, LeadIntelligence>();
     for (const lead of leads) {
-      map.set(lead.id, evaluateLeadIntelligence(lead));
+      const key = String(lead.id ?? '').trim();
+      if (key) {
+        map.set(key, evaluateLeadIntelligence(lead));
+      }
     }
     return map;
   }, [leads]);
@@ -325,7 +328,11 @@ export function LeadsView({
     selectedCampaignId !== 'all';
 
   const allPageSelected =
-    leads.length > 0 && leads.every((l) => selectedIds.has(l.id));
+    leads.length > 0 &&
+    leads.every((l) => {
+      const id = String(l.id ?? '').trim();
+      return Boolean(id) && selectedIds.has(id);
+    });
 
   const paginationSlots = useMemo(
     () => buildPaginationSlots(pagination.page, pagination.totalPages),
@@ -431,24 +438,32 @@ export function LeadsView({
     if (allPageSelected) {
       setSelectedIds((prev) => {
         const next = new Set(prev);
-        for (const l of leads) next.delete(l.id);
+        for (const l of leads) {
+          const id = String(l.id ?? '').trim();
+          if (id) next.delete(id);
+        }
         return next;
       });
     } else {
       setSelectedIds((prev) => {
         const next = new Set(prev);
-        for (const l of leads) next.add(l.id);
+        for (const l of leads) {
+          const id = String(l.id ?? '').trim();
+          if (id) next.add(id);
+        }
         return next;
       });
     }
   }
 
   function toggleRowSelection(leadId: string) {
+    const cleanId = String(leadId ?? '').trim();
+    if (!cleanId) return;
     setConfirmBulkDelete(false);
     setSelectedIds((prev) => {
       const next = new Set(prev);
-      if (next.has(leadId)) next.delete(leadId);
-      else next.add(leadId);
+      if (next.has(cleanId)) next.delete(cleanId);
+      else next.add(cleanId);
       return next;
     });
   }
@@ -468,14 +483,19 @@ export function LeadsView({
   }
 
   async function handleBulkStageApply(nextStatus: LeadStatus) {
-    if (selectedIds.size === 0) return;
+    const ids = Array.from(selectedIds)
+      .map((id) => String(id ?? '').trim())
+      .filter(Boolean);
+    if (ids.length === 0) return;
     setBulkBusy(true);
     try {
       await onBulkUpdateLeads({
-        lead_ids: Array.from(selectedIds),
+        lead_ids: ids,
         lead_status: nextStatus,
       });
       setBulkStageValue('');
+    } catch {
+      // Toast error is handled by parent
     } finally {
       setBulkBusy(false);
     }
@@ -483,26 +503,36 @@ export function LeadsView({
 
   async function handleBulkTagAction(mode: 'add' | 'remove') {
     const tag = bulkTagInput.trim();
-    if (!tag || selectedIds.size === 0) return;
+    const ids = Array.from(selectedIds)
+      .map((id) => String(id ?? '').trim())
+      .filter(Boolean);
+    if (!tag || ids.length === 0) return;
     setBulkBusy(true);
     try {
       await onBulkUpdateLeads({
-        lead_ids: Array.from(selectedIds),
+        lead_ids: ids,
         ...(mode === 'add' ? { add_tag: tag } : { remove_tag: tag }),
       });
       setBulkTagInput('');
+    } catch {
+      // Toast error is handled by parent
     } finally {
       setBulkBusy(false);
     }
   }
 
   async function handleBulkDeleteConfirm() {
-    if (selectedIds.size === 0) return;
+    const ids = Array.from(selectedIds)
+      .map((id) => String(id ?? '').trim())
+      .filter(Boolean);
+    if (ids.length === 0) return;
     setBulkBusy(true);
     try {
-      await onBulkDeleteLeads(Array.from(selectedIds));
+      await onBulkDeleteLeads(ids);
       setSelectedIds(new Set());
       setConfirmBulkDelete(false);
+    } catch {
+      // Toast error is handled by parent
     } finally {
       setBulkBusy(false);
     }
@@ -522,7 +552,9 @@ export function LeadsView({
   }
 
   async function handleExportSelected() {
-    const chosenIds = Array.from(selectedIds);
+    const chosenIds = Array.from(selectedIds)
+      .map((id) => String(id ?? '').trim())
+      .filter(Boolean);
     if (chosenIds.length === 0 || exportingCsv) return;
     setExportingCsv(true);
     try {
@@ -684,17 +716,20 @@ export function LeadsView({
             </div>
 
             <select
-              value={selectedCampaignId}
+              value={String(selectedCampaignId)}
               onChange={(e) => {
                 setActiveSegmentId(null);
-                onQueryChange({ campaignId: e.target.value, page: 1 }, { includeSummary: true });
+                onQueryChange(
+                  { campaignId: String(e.target.value), city: 'all', tag: 'all', page: 1 },
+                  { includeSummary: true }
+                );
               }}
               aria-label={t('leads.filterByCampaign')}
               className="h-9 px-3 text-xs bg-white border border-slate-200 rounded-lg text-slate-700 focus:outline-none focus:border-blue-600"
             >
               <option value="all">{t('leads.allCampaigns', { count: campaigns.length })}</option>
               {campaigns.map((camp) => (
-                <option key={camp.id} value={camp.id}>
+                <option key={String(camp.id)} value={String(camp.id)}>
                   {camp.name}
                 </option>
               ))}
@@ -1208,13 +1243,16 @@ export function LeadsView({
                     loadingLeads ? 'opacity-60 pointer-events-none' : ''
                   }`}
                 >
-                  {leads.map((lead) => {
-                  const intel = intelligenceById.get(lead.id)!;
+                  {leads.map((lead, rowIndex) => {
+                  const leadId = String(lead.id ?? '').trim();
+                  const intel =
+                    (leadId ? intelligenceById.get(leadId) : undefined) ??
+                    evaluateLeadIntelligence(lead);
                   const socials = extractSocialBadges(lead);
                   const websiteHref = safeHref(lead.website);
                   const contactPageHref = safeHref(lead.contact_page_url);
                   const locationText = [lead.city, lead.country].filter(Boolean).join(', ');
-                  const isChecked = selectedIds.has(lead.id);
+                  const isChecked = Boolean(leadId) && selectedIds.has(leadId);
 
                   const scoreTone =
                     intel.tier === 'high'
@@ -1237,7 +1275,7 @@ export function LeadsView({
 
                   return (
                     <tr
-                      key={lead.id}
+                      key={leadId || `row-${rowIndex}`}
                       onClick={() => onSelectLead(lead)}
                       className={`transition-colors cursor-pointer ${
                         isChecked ? 'bg-blue-50/40 hover:bg-blue-50/60' : 'hover:bg-slate-50/90'
@@ -1251,7 +1289,7 @@ export function LeadsView({
                           type="checkbox"
                           aria-label={lead.business_name}
                           checked={isChecked}
-                          onChange={() => toggleRowSelection(lead.id)}
+                          onChange={() => toggleRowSelection(leadId)}
                           className="mt-0.5 rounded border-slate-300 text-blue-600 focus:ring-blue-600 cursor-pointer"
                         />
                       </td>
